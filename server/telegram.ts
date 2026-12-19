@@ -620,3 +620,16 @@ export async function discoverBotPrivateUsers(token: string): Promise<Discovered
 
   return list.sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime());
 }
+
+export async function setTelegramWebhook(token: string, webhookUrl: string): Promise<void> {
+  await callTelegramJson<boolean>(token, 'setWebhook', {
+    url: webhookUrl,
+    allowed_updates: ['message', 'edited_message', 'callback_query', 'chat_member', 'my_chat_member'],
+  });
+}
+
+export async function deleteTelegramWebhook(token: string): Promise<void> {
+  await callTelegramJson<boolean>(token, 'deleteWebhook', {
+    drop_pending_updates: false,
+  });
+}

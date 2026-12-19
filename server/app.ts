@@ -5,6 +5,7 @@ import multer from 'multer';
 import type {
   AudioMode,
   BotUser,
+  BotWelcomeConfig,
   ChatType,
   DayOfWeek,
   DeliveryLog,
@@ -40,6 +41,7 @@ import {
   verifyPassword,
 } from './store.ts';
 import {
+  deleteTelegramWebhook,
   discoverBotChats,
   discoverBotPrivateUsers,
   fetchTelegramFileBuffer,
@@ -47,6 +49,7 @@ import {
   isSafeHttpUrl,
   isValidTelegramTokenFormat,
   sendScheduledPayloadToChat,
+  setTelegramWebhook,
   verifyBotToken,
   verifyChat,
 } from './telegram.ts';
@@ -1003,6 +1006,229 @@ export function createApiApp(hooks?: {
       res.json({ sent, failed, total });
     } catch (err) {
       res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  // Save welcome / greeting config for a bot and register/remove Telegram webhook
+  app.put('/api/bots/:id/welcome', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const userId = req.user!.id;
+      const store = getStore();
+      const bot = store.bots.find((b) => b.id === req.params.id && b.ownerId === userId);
+      if (!bot) {
+        res.status(404).json({ error: 'Bot não encontrado.' });
+        return;
+      }
+
+      const body = req.body ?? {};
+      const pvEnabled = Boolean(body.pvEnabled);
+      const pvText = typeof body.pvText === 'string' ? body.pvText.slice(0, 4096) : '';
+      const pvPhoto = sanitizeMedia(body.pvPhoto, 'photo', userId);
+      const pvButtons = sanitizeButtons(body.pvButtons);
+
+      const groupEnabled = Boolean(body.groupEnabled);
+      const groupText = typeof body.groupText === 'string' ? body.groupText.slice(0, 4096) : '';
+      const groupPhoto = sanitizeMedia(body.groupPhoto, 'photo', userId);
+      const groupButtons = sanitizeButtons(body.groupButtons);
+
+      if (pvEnabled && !pvText.trim() && !pvPhoto) {
+        res.status(400).json({ error: 'Informe um texto ou foto para a saudação no PV.' });
+        return;
+      }
+      if (groupEnabled && !groupText.trim() && !groupPhoto) {
+        res.status(400).json({ error: 'Informe um texto ou foto para a saudação no grupo.' });
+        return;
+      }
+
+      let webhookActive = false;
+      let webhookWarning: string | undefined;
+
+      if (pvEnabled || groupEnabled) {
+        const forwardedHost = req.headers['x-forwarded-host'];
+        const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) || req.headers.host || '';
+        const baseUrl = process.env.APP_URL?.trim() || (host ? `https://${host}` : '');
+        if (baseUrl.startsWith('https://') && !baseUrl.includes('localhost')) {
+          const webhookUrl = `${baseUrl.replace(/\/$/, '')}/api/telegram/webhook/${encodeURIComponent(bot.id)}`;
+          await setTelegramWebhook(bot.token, webhookUrl);
+          webhookActive = true;
+        } else {
+          webhookWarning =
+            'Saudação salva! O webhook automático do Telegram requer um domínio HTTPS público (como na Vercel).';
+        }
+      } else {
+        try {
+          await deleteTelegramWebhook(bot.token);
+        } catch {
+          // ignore if already unset
+        }
+        webhookActive = false;
+      }
+
+      const config: BotWelcomeConfig = {
+        pvEnabled,
+        pvText,
+        pvPhoto,
+        pvButtons,
+        groupEnabled,
+        groupText,
+        groupPhoto,
+        groupButtons,
+        webhookActive,
+      };
+      bot.welcomeConfig = config;
+      persistStore();
+      broadcastUserState(userId);
+      res.json({ bot: toPublicBot(bot), webhookWarning });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  // Public Telegram Webhook endpoint for instant PV & Group welcome greetings
+  app.post('/api/telegram/webhook/:botId', async (req, res) => {
+    try {
+      const store = getStore();
+      const bot = store.bots.find((b) => b.id === req.params.botId);
+      if (!bot || !bot.active) {
+        res.json({ ok: true });
+        return;
+      }
+
+      const update = req.body ?? {};
+      const welcome = bot.welcomeConfig;
+      const nowIso = new Date().toISOString();
+
+      const formatGreeting = (
+        template: string,
+        person?: { first_name?: string; last_name?: string; username?: string },
+      ) => {
+        const fullName =
+          [person?.first_name, person?.last_name].filter(Boolean).join(' ') ||
+          (person?.username ? `@${person.username}` : 'amigo(a)');
+        const usernameTag = person?.username ? `@${person.username}` : fullName;
+        return template.replace(/\{nome\}/gi, fullName).replace(/\{username\}/gi, usernameTag);
+      };
+
+      const buildWelcomeMsg = (
+        text: string,
+        photo: MediaAttachment | null | undefined,
+        buttons: InlineButton[] | undefined,
+      ): ScheduledMessage => ({
+        id: crypto.randomUUID(),
+        ownerId: bot.ownerId,
+        title: 'Saudação automática',
+        text,
+        parseMode: 'HTML',
+        days: [],
+        time: '00:00',
+        botId: bot.id,
+        chatIds: [],
+        photo: photo ?? null,
+        video: null,
+        audio: null,
+        buttons: buttons ?? [],
+        disableWebPreview: false,
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      // 1. Private chat interaction (/start or first message)
+      const msg = update.message;
+      if (msg?.chat?.type === 'private' && msg.from && !msg.from.is_bot) {
+        const tgUserId = String(msg.from.id);
+        const recordId = `${bot.ownerId}:${bot.id}:${tgUserId}`;
+        const existing = store.botUsers.find((u) => u.id === recordId);
+        const isNewUser = !existing;
+        const msgText = typeof msg.text === 'string' ? msg.text : typeof msg.caption === 'string' ? msg.caption : '';
+
+        if (existing) {
+          existing.firstName = msg.from.first_name || existing.firstName;
+          existing.lastName = msg.from.last_name ?? existing.lastName;
+          existing.username = msg.from.username ?? existing.username;
+          existing.languageCode = msg.from.language_code ?? existing.languageCode;
+          existing.isPremium = Boolean(msg.from.is_premium);
+          if (msgText) existing.lastMessageText = msgText.slice(0, 200);
+          existing.interactionCount += 1;
+          existing.lastSeenAt = nowIso;
+        } else {
+          const photoFileId = await getUserProfilePhotoFileId(bot.token, tgUserId);
+          store.botUsers.unshift({
+            id: recordId,
+            ownerId: bot.ownerId,
+            botId: bot.id,
+            telegramUserId: tgUserId,
+            firstName: msg.from.first_name || msg.from.username || `Usuário ${tgUserId}`,
+            lastName: msg.from.last_name,
+            username: msg.from.username,
+            languageCode: msg.from.language_code,
+            isPremium: Boolean(msg.from.is_premium),
+            photoFileId,
+            photoUrl: photoFileId ? `/api/bot-users/${encodeURIComponent(recordId)}/photo` : undefined,
+            lastMessageText: msgText ? msgText.slice(0, 200) : undefined,
+            interactionCount: 1,
+            firstSeenAt: nowIso,
+            lastSeenAt: nowIso,
+          });
+        }
+        persistStore();
+
+        if (welcome?.pvEnabled && (msgText.trim().startsWith('/start') || isNewUser)) {
+          const finalText = formatGreeting(welcome.pvText || 'Olá {nome}! Seja bem-vindo(a)!', msg.from);
+          await sendScheduledPayloadToChat(
+            bot.token,
+            tgUserId,
+            buildWelcomeMsg(finalText, welcome.pvPhoto, welcome.pvButtons),
+          ).catch((e) => console.error('[Welcome PV error]', e));
+        }
+      }
+
+      // 2. Group join via new_chat_members
+      if (
+        welcome?.groupEnabled &&
+        msg?.chat &&
+        (msg.chat.type === 'group' || msg.chat.type === 'supergroup') &&
+        Array.isArray(msg.new_chat_members)
+      ) {
+        for (const member of msg.new_chat_members) {
+          if (!member || member.is_bot) continue;
+          const finalText = formatGreeting(welcome.groupText || 'Bem-vindo(a) ao grupo, {nome}!', member);
+          await sendScheduledPayloadToChat(
+            bot.token,
+            String(msg.chat.id),
+            buildWelcomeMsg(finalText, welcome.groupPhoto, welcome.groupButtons),
+          ).catch((e) => console.error('[Welcome Group error]', e));
+        }
+      }
+
+      // 3. Group/Channel join via chat_member update
+      const cm = update.chat_member;
+      if (
+        welcome?.groupEnabled &&
+        cm?.chat &&
+        (cm.chat.type === 'group' || cm.chat.type === 'supergroup') &&
+        cm.new_chat_member?.user &&
+        !cm.new_chat_member.user.is_bot
+      ) {
+        const oldStatus = cm.old_chat_member?.status;
+        const newStatus = cm.new_chat_member?.status;
+        if ((oldStatus === 'left' || oldStatus === 'kicked') && newStatus === 'member') {
+          const finalText = formatGreeting(
+            welcome.groupText || 'Bem-vindo(a) ao grupo, {nome}!',
+            cm.new_chat_member.user,
+          );
+          await sendScheduledPayloadToChat(
+            bot.token,
+            String(cm.chat.id),
+            buildWelcomeMsg(finalText, welcome.groupPhoto, welcome.groupButtons),
+          ).catch((e) => console.error('[Welcome chat_member error]', e));
+        }
+      }
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Telegram webhook error]', err);
+      res.json({ ok: true });
     }
   });
 

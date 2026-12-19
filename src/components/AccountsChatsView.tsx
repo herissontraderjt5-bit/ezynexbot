@@ -1,18 +1,30 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Bot,
   Check,
   Hash,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
   Pause,
   Play,
   Plus,
   Radar,
   RefreshCw,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { BotAccountPublic, ChatType, DiscoveredChat, TargetChat } from '../types';
+import type {
+  BotAccountPublic,
+  BotWelcomeConfig,
+  ChatType,
+  DiscoveredChat,
+  InlineButton,
+  MediaAttachment,
+  TargetChat,
+} from '../types';
 
 interface AccountsChatsViewProps {
   bots: BotAccountPublic[];
@@ -42,6 +54,92 @@ export function AccountsChatsView({ bots, chats, onRefresh, onToast }: AccountsC
   const [discoveredChats, setDiscoveredChats] = useState<DiscoveredChat[] | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
   const [importingAll, setImportingAll] = useState(false);
+
+  // Welcome / Saudação modal state
+  const [welcomeBot, setWelcomeBot] = useState<BotAccountPublic | null>(null);
+  const [welcomeDraft, setWelcomeDraft] = useState<BotWelcomeConfig>({
+    pvEnabled: false,
+    pvText: 'Olá {nome}! 👋 Seja bem-vindo(a)!',
+    pvPhoto: null,
+    pvButtons: [],
+    groupEnabled: false,
+    groupText: 'Bem-vindo(a) ao grupo, {nome}! 🎉',
+    groupPhoto: null,
+    groupButtons: [],
+  });
+  const [savingWelcome, setSavingWelcome] = useState(false);
+  const [uploadingWelcomePhoto, setUploadingWelcomePhoto] = useState<'pv' | 'group' | null>(null);
+  const pvPhotoRef = useRef<HTMLInputElement>(null);
+  const groupPhotoRef = useRef<HTMLInputElement>(null);
+
+  const openWelcomeModal = (bot: BotAccountPublic) => {
+    setWelcomeBot(bot);
+    setWelcomeDraft({
+      pvEnabled: bot.welcomeConfig?.pvEnabled ?? false,
+      pvText: bot.welcomeConfig?.pvText ?? 'Olá {nome}! 👋 Seja bem-vindo(a)!',
+      pvPhoto: bot.welcomeConfig?.pvPhoto ?? null,
+      pvButtons: bot.welcomeConfig?.pvButtons ?? [],
+      groupEnabled: bot.welcomeConfig?.groupEnabled ?? false,
+      groupText: bot.welcomeConfig?.groupText ?? 'Bem-vindo(a) ao grupo, {nome}! 🎉',
+      groupPhoto: bot.welcomeConfig?.groupPhoto ?? null,
+      groupButtons: bot.welcomeConfig?.groupButtons ?? [],
+    });
+  };
+
+  const handleWelcomePhotoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    target: 'pv' | 'group',
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingWelcomePhoto(target);
+    try {
+      const uploaded: MediaAttachment = await api.uploadMedia(file);
+      if (uploaded.kind !== 'photo') {
+        onToast('Envie uma imagem válida (JPG, PNG, WEBP ou GIF).', 'error');
+        return;
+      }
+      setWelcomeDraft((prev) =>
+        target === 'pv' ? { ...prev, pvPhoto: uploaded } : { ...prev, groupPhoto: uploaded },
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Erro ao enviar foto.', 'error');
+    } finally {
+      setUploadingWelcomePhoto(null);
+      e.target.value = '';
+    }
+  };
+
+  const addWelcomeButton = (target: 'pv' | 'group') => {
+    setWelcomeDraft((prev) => {
+      const list = (target === 'pv' ? prev.pvButtons : prev.groupButtons) ?? [];
+      const next: InlineButton[] = [
+        ...list,
+        { id: crypto.randomUUID(), text: '', url: 'https://', row: list.length },
+      ];
+      return target === 'pv' ? { ...prev, pvButtons: next } : { ...prev, groupButtons: next };
+    });
+  };
+
+  const handleSaveWelcome = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!welcomeBot) return;
+    setSavingWelcome(true);
+    try {
+      const res = await api.updateBotWelcome(welcomeBot.id, welcomeDraft);
+      await onRefresh();
+      setWelcomeBot(null);
+      if (res.webhookWarning) {
+        onToast(res.webhookWarning, 'error');
+      } else {
+        onToast('Saudação automática salva e ativada no bot!');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Erro ao salvar saudação.', 'error');
+    } finally {
+      setSavingWelcome(false);
+    }
+  };
 
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -341,6 +439,19 @@ export function AccountsChatsView({ bots, chats, onRefresh, onToast }: AccountsC
                     </td>
                     <td className="py-3.5 px-5 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openWelcomeModal(bot)}
+                          title="Configurar saudação automática quando alguém entra"
+                          className={`h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                            bot.welcomeConfig?.pvEnabled || bot.welcomeConfig?.groupEnabled
+                              ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300'
+                              : 'bg-[#1E1730] hover:bg-[#2A2044] text-[#D6D0E8]'
+                          }`}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Saudação
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleDiscoverChats(bot.id)}
@@ -682,6 +793,278 @@ export function AccountsChatsView({ bots, chats, onRefresh, onToast }: AccountsC
           </div>
         )}
       </section>
+
+      {/* Welcome / Saudação Modal */}
+      {welcomeBot && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleSaveWelcome(e)}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-[#0D0A14] border border-[#2C2245] p-6 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-[Outfit] text-lg font-bold text-[#F4F1FA] flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-[#A855F7]" />
+                  Saudação automática — @{welcomeBot.username}
+                </h3>
+                <p className="text-xs text-[#9D94B5] mt-1">
+                  Use <code className="text-[#D8B4FE]">{'{nome}'}</code> ou{' '}
+                  <code className="text-[#D8B4FE]">{'{username}'}</code> para personalizar a mensagem automaticamente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWelcomeBot(null)}
+                className="p-1.5 rounded-lg text-[#9D94B5] hover:text-white hover:bg-[#19132A] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* PV Welcome */}
+            <div className="rounded-xl bg-[#06050A] border border-[#241C38] p-4 space-y-3">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div>
+                  <span className="text-sm font-semibold text-[#F4F1FA]">Saudação no Privado (PV)</span>
+                  <p className="text-xs text-[#9D94B5]">
+                    Dispara na hora quando alguém clica em Começar (/start) ou chama o bot no PV.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={welcomeDraft.pvEnabled}
+                  onChange={(e) => setWelcomeDraft((p) => ({ ...p, pvEnabled: e.target.checked }))}
+                  className="w-4 h-4 accent-[#8B5CF6]"
+                />
+              </label>
+
+              {welcomeDraft.pvEnabled && (
+                <div className="space-y-3 pt-2 border-t border-[#1D162E]">
+                  <textarea
+                    rows={3}
+                    value={welcomeDraft.pvText}
+                    onChange={(e) => setWelcomeDraft((p) => ({ ...p, pvText: e.target.value }))}
+                    placeholder="Olá {nome}! 👋 Seja bem-vindo(a)!"
+                    className="w-full p-3 rounded-lg bg-[#0D0A14] border border-[#2C2245] text-sm text-[#F4F1FA] focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={pvPhotoRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => void handleWelcomePhotoUpload(e, 'pv')}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => pvPhotoRef.current?.click()}
+                      disabled={uploadingWelcomePhoto === 'pv'}
+                      className="h-8 px-3 rounded-lg bg-[#161024] border border-[#2C2245] text-xs text-[#E4DDF5] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-[#A855F7]" />
+                      {welcomeDraft.pvPhoto ? `Foto: ${welcomeDraft.pvPhoto.originalName}` : 'Anexar foto'}
+                    </button>
+                    {welcomeDraft.pvPhoto && (
+                      <button
+                        type="button"
+                        onClick={() => setWelcomeDraft((p) => ({ ...p, pvPhoto: null }))}
+                        className="text-xs text-[#F43F5E] cursor-pointer"
+                      >
+                        Remover
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => addWelcomeButton('pv')}
+                      className="h-8 px-3 rounded-lg bg-[#161024] border border-[#2C2245] text-xs text-[#E4DDF5] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#A855F7]" />
+                      Adicionar botão
+                    </button>
+                  </div>
+                  {(welcomeDraft.pvButtons ?? []).map((btn, idx) => (
+                    <div key={btn.id} className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={btn.text}
+                        onChange={(e) =>
+                          setWelcomeDraft((p) => ({
+                            ...p,
+                            pvButtons: (p.pvButtons ?? []).map((b) =>
+                              b.id === btn.id ? { ...b, text: e.target.value } : b,
+                            ),
+                          }))
+                        }
+                        placeholder={`Texto do botão ${idx + 1}`}
+                        className="h-8 px-2.5 rounded-lg bg-[#0D0A14] border border-[#2C2245] text-xs text-[#F4F1FA] flex-1"
+                      />
+                      <div className="flex items-center gap-1.5 flex-1">
+                        <Link2 className="w-3.5 h-3.5 text-[#766D91]" />
+                        <input
+                          type="text"
+                          value={btn.url}
+                          onChange={(e) =>
+                            setWelcomeDraft((p) => ({
+                              ...p,
+                              pvButtons: (p.pvButtons ?? []).map((b) =>
+                                b.id === btn.id ? { ...b, url: e.target.value } : b,
+                              ),
+                            }))
+                          }
+                          placeholder="https://..."
+                          className="h-8 px-2.5 rounded-lg bg-[#0D0A14] border border-[#2C2245] text-xs text-[#F4F1FA] flex-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWelcomeDraft((p) => ({
+                              ...p,
+                              pvButtons: (p.pvButtons ?? []).filter((b) => b.id !== btn.id),
+                            }))
+                          }
+                          className="p-1.5 text-[#9D94B5] hover:text-[#F43F5E] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Group Welcome */}
+            <div className="rounded-xl bg-[#06050A] border border-[#241C38] p-4 space-y-3">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div>
+                  <span className="text-sm font-semibold text-[#F4F1FA]">Saudação no Grupo</span>
+                  <p className="text-xs text-[#9D94B5]">
+                    Envia boas-vindas automaticamente no grupo quando um novo membro entra.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={welcomeDraft.groupEnabled}
+                  onChange={(e) => setWelcomeDraft((p) => ({ ...p, groupEnabled: e.target.checked }))}
+                  className="w-4 h-4 accent-[#8B5CF6]"
+                />
+              </label>
+
+              {welcomeDraft.groupEnabled && (
+                <div className="space-y-3 pt-2 border-t border-[#1D162E]">
+                  <textarea
+                    rows={3}
+                    value={welcomeDraft.groupText}
+                    onChange={(e) => setWelcomeDraft((p) => ({ ...p, groupText: e.target.value }))}
+                    placeholder="Bem-vindo(a) ao grupo, {nome}! 🎉"
+                    className="w-full p-3 rounded-lg bg-[#0D0A14] border border-[#2C2245] text-sm text-[#F4F1FA] focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={groupPhotoRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => void handleWelcomePhotoUpload(e, 'group')}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => groupPhotoRef.current?.click()}
+                      disabled={uploadingWelcomePhoto === 'group'}
+                      className="h-8 px-3 rounded-lg bg-[#161024] border border-[#2C2245] text-xs text-[#E4DDF5] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-[#A855F7]" />
+                      {welcomeDraft.groupPhoto ? `Foto: ${welcomeDraft.groupPhoto.originalName}` : 'Anexar foto'}
+                    </button>
+                    {welcomeDraft.groupPhoto && (
+                      <button
+                        type="button"
+                        onClick={() => setWelcomeDraft((p) => ({ ...p, groupPhoto: null }))}
+                        className="text-xs text-[#F43F5E] cursor-pointer"
+                      >
+                        Remover
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => addWelcomeButton('group')}
+                      className="h-8 px-3 rounded-lg bg-[#161024] border border-[#2C2245] text-xs text-[#E4DDF5] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#A855F7]" />
+                      Adicionar botão
+                    </button>
+                  </div>
+                  {(welcomeDraft.groupButtons ?? []).map((btn, idx) => (
+                    <div key={btn.id} className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={btn.text}
+                        onChange={(e) =>
+                          setWelcomeDraft((p) => ({
+                            ...p,
+                            groupButtons: (p.groupButtons ?? []).map((b) =>
+                              b.id === btn.id ? { ...b, text: e.target.value } : b,
+                            ),
+                          }))
+                        }
+                        placeholder={`Texto do botão ${idx + 1}`}
+                        className="h-8 px-2.5 rounded-lg bg-[#0D0A14] border border-[#2C2245] text-xs text-[#F4F1FA] flex-1"
+                      />
+                      <div className="flex items-center gap-1.5 flex-1">
+                        <Link2 className="w-3.5 h-3.5 text-[#766D91]" />
+                        <input
+                          type="text"
+                          value={btn.url}
+                          onChange={(e) =>
+                            setWelcomeDraft((p) => ({
+                              ...p,
+                              groupButtons: (p.groupButtons ?? []).map((b) =>
+                                b.id === btn.id ? { ...b, url: e.target.value } : b,
+                              ),
+                            }))
+                          }
+                          placeholder="https://..."
+                          className="h-8 px-2.5 rounded-lg bg-[#0D0A14] border border-[#2C2245] text-xs text-[#F4F1FA] flex-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWelcomeDraft((p) => ({
+                              ...p,
+                              groupButtons: (p.groupButtons ?? []).filter((b) => b.id !== btn.id),
+                            }))
+                          }
+                          className="p-1.5 text-[#9D94B5] hover:text-[#F43F5E] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setWelcomeBot(null)}
+                className="h-10 px-4 rounded-lg border border-[#2C2245] text-sm text-[#D6D0E8] hover:bg-[#19132A] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingWelcome || uploadingWelcomePhoto !== null}
+                className="h-10 px-5 rounded-lg bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                {savingWelcome && <Loader2 className="w-4 h-4 animate-spin" />}
+                Salvar saudação
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

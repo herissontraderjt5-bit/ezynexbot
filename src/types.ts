@@ -42,6 +42,18 @@ export interface AuthStatusResponse {
   user?: PublicUser;
 }
 
+export interface BotWelcomeConfig {
+  pvEnabled: boolean;
+  pvText: string;
+  pvPhoto?: MediaAttachment | null;
+  pvButtons?: InlineButton[];
+  groupEnabled: boolean;
+  groupText: string;
+  groupPhoto?: MediaAttachment | null;
+  groupButtons?: InlineButton[];
+  webhookActive?: boolean;
+}
+
 export interface BotAccountPublic {
   id: string;
   ownerId: string;
@@ -51,6 +63,7 @@ export interface BotAccountPublic {
   firstName: string;
   tokenMask: string;
   active: boolean;
+  welcomeConfig?: BotWelcomeConfig;
   verifiedAt: string;
   createdAt: string;
 }

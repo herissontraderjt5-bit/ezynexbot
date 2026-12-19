@@ -8,6 +8,7 @@ import type {
   AppStatePayload,
   BotAccountPublic,
   BotUser,
+  BotWelcomeConfig,
   DayOfWeek,
   DeliveryLog,
   MediaAttachment,
@@ -45,6 +46,7 @@ export interface StoredBotAccount {
   username: string;
   firstName: string;
   active: boolean;
+  welcomeConfig?: BotWelcomeConfig;
   verifiedAt: string;
   createdAt: string;
 }
@@ -145,6 +147,7 @@ function rowToBot(row: Record<string, unknown>): StoredBotAccount {
     username: String(row.username),
     firstName: String(row.first_name),
     active: Boolean(row.active),
+    welcomeConfig: (row.welcome_config as BotWelcomeConfig | null) ?? undefined,
     verifiedAt: String(row.verified_at),
     createdAt: String(row.created_at),
   };
@@ -160,6 +163,7 @@ function botToRow(b: StoredBotAccount) {
     username: b.username,
     first_name: b.firstName,
     active: b.active,
+    welcome_config: b.welcomeConfig ?? null,
     verified_at: b.verifiedAt,
     created_at: b.createdAt,
   };
@@ -745,6 +749,7 @@ export function toPublicBot(bot: StoredBotAccount): BotAccountPublic {
     firstName: bot.firstName,
     tokenMask: maskToken(bot.token),
     active: bot.active,
+    welcomeConfig: bot.welcomeConfig,
     verifiedAt: bot.verifiedAt,
     createdAt: bot.createdAt,
   };

@@ -5,6 +5,7 @@ import type {
   AuthStatusResponse,
   BotAccountPublic,
   BotUser,
+  BotWelcomeConfig,
   ChatType,
   DayOfWeek,
   DiscoveredChat,
@@ -89,6 +90,11 @@ export const api = {
     apiRequest<BotAccountPublic>(`/api/bots/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    }),
+  updateBotWelcome: (id: string, payload: BotWelcomeConfig) =>
+    apiRequest<{ bot: BotAccountPublic; webhookWarning?: string }>(`/api/bots/${encodeURIComponent(id)}/welcome`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
   verifyBot: (id: string) =>
     apiRequest<BotAccountPublic>(`/api/bots/${encodeURIComponent(id)}/verify`, { method: 'POST' }),
