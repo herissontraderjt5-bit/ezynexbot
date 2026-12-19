@@ -1,0 +1,13 @@
+{
+  "bots": [],
+  "chats": [],
+  "messages": [],
+  "logs": [],
+  "lastRunKeys": {},
+  "settings": {
+    "timezone": "America/Sao_Paulo",
+    "schedulerEnabled": true
+  },
+  "adminAuth": null,
+  "registrationEnabled": false
+}

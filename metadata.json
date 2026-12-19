@@ -1,0 +1,6 @@
+{
+  "name": "EZYNEX-BOT",
+  "description": "Painel administrativo para automação e agendamento de mensagens no Telegram com múltiplas contas, upload local de fotos e áudios, botões inline e relatórios de entrega em tempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
