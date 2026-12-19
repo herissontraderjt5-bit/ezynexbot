@@ -69,9 +69,12 @@ export function ComposerModal({
   const photoInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
 
   useEffect(() => {
     if (!open) return;
+    const currentChats = chatsRef.current;
     setError('');
     if (editing) {
       setTitle(editing.title);
@@ -80,7 +83,7 @@ export function ComposerModal({
       setDays(editing.days);
       setTime(editing.time);
       setBotId(editing.botId);
-      setChatIds(editing.chatIds.filter((id) => chats.some((c) => c.id === id)));
+      setChatIds(editing.chatIds.filter((id) => currentChats.some((c) => c.id === id)));
       setPhoto(editing.photo);
       setVideo(editing.video ?? null);
       setAudio(editing.audio);
@@ -95,7 +98,7 @@ export function ComposerModal({
       setDays([1, 2, 3, 4, 5]);
       setTime('09:00');
       setBotId('chat_default');
-      setChatIds(chats.map((c) => c.id));
+      setChatIds(currentChats.map((c) => c.id));
       setPhoto(null);
       setVideo(null);
       setAudio(null);
@@ -104,7 +107,9 @@ export function ComposerModal({
       setDisableWebPreview(false);
       setActive(true);
     }
-  }, [open, editing, chats]);
+    // Only re-initialize form when modal opens or editing target changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing?.id]);
 
   if (!open) return null;
 
