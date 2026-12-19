@@ -175,13 +175,19 @@ export async function runSchedulerTick(): Promise<void> {
         return !store.lastRunKeys[runKey];
       });
 
+      const dispatches: Promise<unknown>[] = [];
       for (const msg of dueMessages) {
         const runKey = `${dateKey}:${msg.id}:${msg.time}`;
         store.lastRunKeys[runKey] = new Date().toISOString();
         persistStore();
-        void dispatchMessageNow(msg.id, 'schedule', undefined, user.id).catch(() => {
-          // Failures are already recorded in delivery logs
-        });
+        dispatches.push(
+          dispatchMessageNow(msg.id, 'schedule', undefined, user.id).catch(() => {
+            // Failures are already recorded in delivery logs
+          }),
+        );
+      }
+      if (dispatches.length > 0) {
+        await Promise.allSettled(dispatches);
       }
     }
   } finally {

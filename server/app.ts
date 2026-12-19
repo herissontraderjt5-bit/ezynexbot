@@ -17,6 +17,7 @@ import type {
   UserRole,
 } from '../src/types.ts';
 import { dispatchMessageNow, runSchedulerTick } from './scheduler.ts';
+import { getSupabaseClient } from './supabase.ts';
 import {
   buildAppStatePayload,
   buildTodaySummary,
@@ -305,6 +306,26 @@ export function createApiApp(hooks?: {
 
   const broadcastUserState = hooks?.broadcastUserState ?? (() => {});
   const disconnectUserSockets = hooks?.disconnectUserSockets ?? (() => {});
+
+  let lastRecordedBaseUrl = '';
+  app.use((req, _res, next) => {
+    const forwardedHost = req.headers['x-forwarded-host'];
+    const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) || req.headers.host || '';
+    const proto = req.headers['x-forwarded-proto'] || req.protocol;
+    if (host && !host.includes('localhost') && !host.includes('127.0.0.1') && proto === 'https') {
+      const url = `https://${host}`;
+      if (url !== lastRecordedBaseUrl) {
+        lastRecordedBaseUrl = url;
+        void getSupabaseClient()
+          .from('app_config')
+          .upsert({ key: 'app_base_url', value: { url } }, { onConflict: 'key' })
+          .then(({ error }) => {
+            if (error) console.error('[app_base_url sync]', error.message);
+          });
+      }
+    }
+    next();
+  });
 
   // Public health & auth status routes
   app.get('/api/health', (_req, res) => {
