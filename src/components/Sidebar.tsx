@@ -76,24 +76,11 @@ export function Sidebar({
       {/* Brand header */}
       <div className="h-16 px-5 flex items-center justify-between border-b border-[#1D162E] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <svg
-            width="28"
-            height="28"
-            viewBox="0 0 28 28"
-            fill="none"
-            aria-hidden="true"
-            className="shrink-0"
-          >
-            <rect width="28" height="28" rx="8" fill="#1A1230" />
-            <rect x="0.5" y="0.5" width="27" height="27" rx="7.5" stroke="#8B5CF6" strokeOpacity="0.5" />
-            <path
-              d="M7.5 13.7L19.8 8.6L16.5 20.1L12.7 15.8L7.5 13.7Z"
-              stroke="#C4B5FD"
-              strokeWidth="1.6"
-              strokeLinejoin="round"
-            />
-            <path d="M12.7 15.8L19.8 8.6" stroke="#A855F7" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
+          <img
+            src="/logo.jpg"
+            alt="EZYNEX-BOT"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-[#8B5CF6]/50"
+          />
           <span className="font-[Outfit] text-lg font-bold tracking-tight text-[#F4F1FA] whitespace-nowrap">
             EZYNEX-BOT
           </span>

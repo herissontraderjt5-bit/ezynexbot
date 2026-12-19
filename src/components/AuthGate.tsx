@@ -78,17 +78,11 @@ export function AuthGate({
       <div className="relative w-full max-w-md bg-[#0D0A14] border border-[#241C38] rounded-2xl p-7 sm:p-8 shadow-2xl">
         {/* Brand lockup */}
         <div className="flex items-center gap-3 mb-6">
-          <svg width="36" height="36" viewBox="0 0 28 28" fill="none" aria-hidden="true" className="shrink-0">
-            <rect width="28" height="28" rx="8" fill="#1A1230" />
-            <rect x="0.5" y="0.5" width="27" height="27" rx="7.5" stroke="#8B5CF6" strokeOpacity="0.55" />
-            <path
-              d="M7.5 13.7L19.8 8.6L16.5 20.1L12.7 15.8L7.5 13.7Z"
-              stroke="#C4B5FD"
-              strokeWidth="1.6"
-              strokeLinejoin="round"
-            />
-            <path d="M12.7 15.8L19.8 8.6" stroke="#A855F7" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
+          <img
+            src="/logo.jpg"
+            alt="EZYNEX-BOT"
+            className="w-10 h-10 rounded-xl object-cover shrink-0 border border-[#8B5CF6]/55"
+          />
           <div>
             <h1 className="font-[Outfit] text-xl font-bold tracking-tight text-[#F4F1FA]">
               EZYNEX-BOT
