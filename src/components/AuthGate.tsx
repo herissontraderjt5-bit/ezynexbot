@@ -16,7 +16,7 @@ export function AuthGate({
   onAuthenticated,
 }: AuthGateProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [username, setUsername] = useState(needsAdminSetup ? 'professor' : envAdminUsername || '');
+  const [username, setUsername] = useState(envAdminUsername || '');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -151,7 +151,7 @@ export function AuthGate({
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder={needsAdminSetup ? 'Ex: Professor Admin' : 'Seu nome'}
+                placeholder="Seu nome"
                 maxLength={60}
                 className="w-full h-11 px-3.5 rounded-lg bg-[#06050A] border border-[#2C2245] text-sm text-[#F4F1FA] placeholder:text-[#6B6285] focus:outline-none focus:border-[#8B5CF6] transition-colors"
               />
@@ -169,7 +169,7 @@ export function AuthGate({
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="ex: professor"
+                placeholder="Digite seu usuário"
                 autoComplete="username"
                 autoFocus={!needsAdminSetup}
                 required
