@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AdminUserSummary,
@@ -47,6 +48,11 @@ export interface StoredBotAccount {
   createdAt: string;
 }
 
+export interface StoredSession {
+  userId: string;
+  expiresAt: string;
+}
+
 export interface StoreSchema {
   users: StoredUser[];
   userSettings: Record<string, StoredUserSettings>;
@@ -57,15 +63,18 @@ export interface StoreSchema {
   messages: ScheduledMessage[];
   logs: DeliveryLog[];
   lastRunKeys: Record<string, string>; // key: `${dateKey}:${messageId}:${time}` -> ISO
+  sessions: Record<string, StoredSession>; // token -> session
   settings: {
     timezone: string;
     schedulerEnabled: boolean;
   };
 }
 
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'ezynex-data')
+  : path.resolve(process.cwd(), 'data');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
-const LEGACY_STORE_PATH = path.join(DATA_DIR, 'store.json');
+const LEGACY_STORE_PATH = path.join(path.resolve(process.cwd(), 'data'), 'store.json');
 
 const DEFAULT_USER_SETTINGS: StoredUserSettings = {
   timezone: 'America/Sao_Paulo',
@@ -82,6 +91,7 @@ const DEFAULT_STORE: StoreSchema = {
   messages: [],
   logs: [],
   lastRunKeys: {},
+  sessions: {},
   settings: {
     timezone: 'America/Sao_Paulo',
     schedulerEnabled: true,
@@ -388,6 +398,19 @@ async function syncSnapshotToSupabase(next: StoreSchema): Promise<void> {
     toRunKeyRows(next.lastRunKeys),
   );
 
+  const toSessionRows = (map: Record<string, StoredSession>) =>
+    Object.entries(map).map(([token, s]) => ({
+      token,
+      user_id: s.userId,
+      expires_at: s.expiresAt,
+    }));
+  await syncTableRows(
+    'user_sessions',
+    'token',
+    toSessionRows(prev.sessions),
+    toSessionRows(next.sessions),
+  );
+
   lastSyncedSnapshot = next;
 }
 
@@ -401,7 +424,8 @@ function loadLegacyFileIfAny(): Partial<StoreSchema> | null {
   }
 }
 
-export async function initStore(): Promise<StoreSchema> {
+export async function initStore(forceRefresh = false): Promise<StoreSchema> {
+  if (cachedStore && !forceRefresh) return cachedStore;
   ensureDirs();
   const supabase = getSupabaseClient();
 
@@ -415,6 +439,7 @@ export async function initStore(): Promise<StoreSchema> {
     logsRes,
     mediaOwnersRes,
     runKeysRes,
+    sessionsRes,
   ] = await Promise.all([
     supabase.from('app_config').select('*'),
     supabase.from('users').select('*'),
@@ -425,6 +450,7 @@ export async function initStore(): Promise<StoreSchema> {
     supabase.from('delivery_logs').select('*').order('created_at', { ascending: false }).limit(3000),
     supabase.from('media_owners').select('*'),
     supabase.from('scheduler_run_keys').select('*'),
+    supabase.from('user_sessions').select('*'),
   ]);
 
   const errors = [
@@ -437,6 +463,7 @@ export async function initStore(): Promise<StoreSchema> {
     logsRes.error,
     mediaOwnersRes.error,
     runKeysRes.error,
+    sessionsRes.error,
   ].filter(Boolean);
 
   if (errors.length > 0) {
@@ -468,6 +495,18 @@ export async function initStore(): Promise<StoreSchema> {
     lastRunKeys[String(row.run_key)] = String(row.executed_at);
   }
 
+  const sessions: Record<string, StoredSession> = {};
+  const nowMs = Date.now();
+  for (const row of sessionsRes.data ?? []) {
+    const expiresAt = String(row.expires_at);
+    if (Date.parse(expiresAt) > nowMs) {
+      sessions[String(row.token)] = {
+        userId: String(row.user_id),
+        expiresAt,
+      };
+    }
+  }
+
   const loaded: StoreSchema = {
     users: (usersRes.data ?? []).map(rowToUser),
     userSettings,
@@ -478,6 +517,7 @@ export async function initStore(): Promise<StoreSchema> {
     messages: (messagesRes.data ?? []).map(rowToMessage),
     logs: (logsRes.data ?? []).map(rowToLog),
     lastRunKeys,
+    sessions,
     settings: {
       timezone: defSettings?.timezone || 'America/Sao_Paulo',
       schedulerEnabled: typeof defSettings?.schedulerEnabled === 'boolean' ? defSettings.schedulerEnabled : true,
@@ -511,6 +551,7 @@ export async function initStore(): Promise<StoreSchema> {
         messages: Array.isArray(legacy.messages) ? legacy.messages : [],
         logs: Array.isArray(legacy.logs) ? legacy.logs : [],
         lastRunKeys: legacy.lastRunKeys && typeof legacy.lastRunKeys === 'object' ? legacy.lastRunKeys : {},
+        sessions: {},
         settings: {
           timezone: legacy.settings?.timezone || 'America/Sao_Paulo',
           schedulerEnabled: typeof legacy.settings?.schedulerEnabled === 'boolean' ? legacy.settings.schedulerEnabled : true,

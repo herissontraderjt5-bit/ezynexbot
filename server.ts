@@ -55,12 +55,6 @@ dotenv.config();
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-// In-memory sessions mapped strictly to userId (never stored in localStorage/disk)
-interface SessionRecord {
-  userId: string;
-  expiresAt: number;
-}
-const activeSessions = new Map<string, SessionRecord>();
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface AuthedRequest extends Request {
@@ -93,29 +87,41 @@ function needsAdminSetup(): boolean {
 
 function createSessionToken(userId: string): string {
   const token = crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, { userId, expiresAt: Date.now() + SESSION_TTL_MS });
+  const store = getStore();
+  store.sessions[token] = {
+    userId,
+    expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
+  };
+  persistStore();
   return token;
 }
 
 function revokeUserSessions(userId: string, exceptToken?: string): void {
-  for (const [tok, rec] of activeSessions.entries()) {
+  const store = getStore();
+  let changed = false;
+  for (const [tok, rec] of Object.entries(store.sessions)) {
     if (rec.userId === userId && tok !== exceptToken) {
-      activeSessions.delete(tok);
+      delete store.sessions[tok];
+      changed = true;
     }
   }
+  if (changed) persistStore();
 }
 
-function resolveSessionUser(token: string | undefined): StoredUser | null {
+export function resolveSessionUser(token: string | undefined): StoredUser | null {
   if (!token) return null;
-  const record = activeSessions.get(token);
+  const store = getStore();
+  const record = store.sessions[token];
   if (!record) return null;
-  if (Date.now() > record.expiresAt) {
-    activeSessions.delete(token);
+  if (Date.now() > Date.parse(record.expiresAt)) {
+    delete store.sessions[token];
+    persistStore();
     return null;
   }
-  const user = getStore().users.find((u) => u.id === record.userId);
+  const user = store.users.find((u) => u.id === record.userId);
   if (!user || !user.active) {
-    activeSessions.delete(token);
+    delete store.sessions[token];
+    persistStore();
     return null;
   }
   return user;
@@ -287,62 +293,16 @@ function sanitizeErrorMessage(err: unknown): string {
   return msg.replace(/\d{5,15}:[A-Za-z0-9_-]{25,80}/g, '[TOKEN_OCULTO]');
 }
 
-async function bootstrap(): Promise<void> {
-  await initStore();
+export function createApiApp(hooks?: {
+  broadcastUserState?: (userId: string) => void;
+  disconnectUserSockets?: (userId: string) => void;
+}): express.Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
 
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
-
-  const wsClients = new Map<WebSocket, string>(); // socket -> userId
-  wss.on('connection', (socket, req) => {
-    const reqUrl = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
-    const token = reqUrl.searchParams.get('token') ?? undefined;
-    const user = resolveSessionUser(token);
-    if (!user) {
-      socket.close(4001, 'Unauthorized');
-      return;
-    }
-    wsClients.set(socket, user.id);
-    const initial: LiveEvent = { type: 'state:sync', payload: buildAppStatePayload(user.id) };
-    socket.send(JSON.stringify(initial));
-
-    socket.on('close', () => {
-      wsClients.delete(socket);
-    });
-    socket.on('error', () => {
-      wsClients.delete(socket);
-    });
-  });
-
-  function broadcastToUser(userId: string, event: LiveEvent): void {
-    const payload = JSON.stringify(event);
-    for (const [client, ownerId] of wsClients.entries()) {
-      if (ownerId === userId && client.readyState === WebSocket.OPEN) {
-        client.send(payload);
-      }
-    }
-  }
-
-  function broadcastUserState(userId: string): void {
-    const user = getStore().users.find((u) => u.id === userId);
-    if (!user) return;
-    broadcastToUser(userId, { type: 'state:sync', payload: buildAppStatePayload(userId) });
-  }
-
-  function disconnectUserSockets(userId: string): void {
-    for (const [client, ownerId] of wsClients.entries()) {
-      if (ownerId === userId) {
-        client.close(4001, 'Session revoked');
-        wsClients.delete(client);
-      }
-    }
-  }
-
-  setBroadcaster(broadcastToUser);
-  startScheduler();
+  const broadcastUserState = hooks?.broadcastUserState ?? (() => {});
+  const disconnectUserSockets = hooks?.disconnectUserSockets ?? (() => {});
 
   // Public health & auth status routes
   app.get('/api/health', (_req, res) => {
@@ -537,7 +497,13 @@ async function bootstrap(): Promise<void> {
 
   app.post('/api/auth/logout', (req, res) => {
     const token = extractBearerToken(req);
-    if (token) activeSessions.delete(token);
+    if (token) {
+      const store = getStore();
+      if (store.sessions[token]) {
+        delete store.sessions[token];
+        persistStore();
+      }
+    }
     res.json({ ok: true });
   });
 
@@ -1390,6 +1356,65 @@ async function bootstrap(): Promise<void> {
     res.json({ users: getAdminUsersSummary(store) });
   });
 
+  return app;
+}
+
+async function bootstrap(): Promise<void> {
+  await initStore();
+
+  const wsClients = new Map<WebSocket, string>(); // socket -> userId
+
+  function broadcastToUser(userId: string, event: LiveEvent): void {
+    const payload = JSON.stringify(event);
+    for (const [client, ownerId] of wsClients.entries()) {
+      if (ownerId === userId && client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+
+  function broadcastUserState(userId: string): void {
+    const user = getStore().users.find((u) => u.id === userId);
+    if (!user) return;
+    broadcastToUser(userId, { type: 'state:sync', payload: buildAppStatePayload(userId) });
+  }
+
+  function disconnectUserSockets(userId: string): void {
+    for (const [client, ownerId] of wsClients.entries()) {
+      if (ownerId === userId) {
+        client.close(4001, 'Session revoked');
+        wsClients.delete(client);
+      }
+    }
+  }
+
+  const app = createApiApp({ broadcastUserState, disconnectUserSockets });
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  wss.on('connection', (socket, req) => {
+    const reqUrl = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
+    const token = reqUrl.searchParams.get('token') ?? undefined;
+    const user = resolveSessionUser(token);
+    if (!user) {
+      socket.close(4001, 'Unauthorized');
+      return;
+    }
+    wsClients.set(socket, user.id);
+    const initial: LiveEvent = { type: 'state:sync', payload: buildAppStatePayload(user.id) };
+    socket.send(JSON.stringify(initial));
+
+    socket.on('close', () => {
+      wsClients.delete(socket);
+    });
+    socket.on('error', () => {
+      wsClients.delete(socket);
+    });
+  });
+
+  setBroadcaster(broadcastToUser);
+  startScheduler();
+
   // Vite middleware in dev, static dist in production
   if (!isProduction) {
     const vite = await createViteServer({
@@ -1421,4 +1446,6 @@ async function bootstrap(): Promise<void> {
   process.on('SIGTERM', () => void shutdown());
 }
 
-void bootstrap();
+if (!process.env.VERCEL) {
+  void bootstrap();
+}
