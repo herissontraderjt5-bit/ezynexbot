@@ -7,12 +7,21 @@ import {
   MessageSquareHeart,
   Plus,
   Settings,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
 import type { PublicUser } from '../types';
 
-export type NavSection = 'today' | 'scheduler' | 'accounts' | 'pv-users' | 'reports' | 'users' | 'settings';
+export type NavSection =
+  | 'today'
+  | 'scheduler'
+  | 'accounts'
+  | 'welcome'
+  | 'pv-users'
+  | 'reports'
+  | 'users'
+  | 'settings';
 
 interface SidebarProps {
   active: NavSection;
@@ -35,6 +44,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard; 
   { id: 'today', label: 'Visão Geral', icon: LayoutDashboard },
   { id: 'scheduler', label: 'Agendador', icon: CalendarClock },
   { id: 'accounts', label: 'Contas e Chats', icon: Bot },
+  { id: 'welcome', label: 'Saudação', icon: Sparkles },
   { id: 'pv-users', label: 'Usuários do PV', icon: MessageSquareHeart },
   { id: 'reports', label: 'Relatórios', icon: Activity },
   { id: 'users', label: 'Usuários', icon: Users, adminOnly: true },

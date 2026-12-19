@@ -11,6 +11,7 @@ import { SettingsView } from './components/SettingsView';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { TodayView } from './components/TodayView';
 import { UsersView } from './components/UsersView';
+import { WelcomeView } from './components/WelcomeView';
 import type { AppStatePayload, DayOfWeek, LiveEvent, ScheduledMessage } from './types';
 
 interface ToastState {
@@ -395,6 +396,15 @@ export default function App() {
               chats={state.chats}
               onRefresh={loadState}
               onToast={showToast}
+            />
+          )}
+
+          {section === 'welcome' && (
+            <WelcomeView
+              bots={state.bots}
+              onRefresh={loadState}
+              onToast={showToast}
+              onGoToAccounts={() => setSection('accounts')}
             />
           )}
 
