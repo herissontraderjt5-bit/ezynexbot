@@ -4,8 +4,10 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import multer from 'multer';
 import type {
   AudioMode,
+  BotUser,
   ChatType,
   DayOfWeek,
+  DeliveryLog,
   InlineButton,
   MediaAttachment,
   ParseMode,
@@ -13,7 +15,7 @@ import type {
   TargetChat,
   UserRole,
 } from '../src/types.ts';
-import { dispatchMessageNow } from './scheduler.ts';
+import { dispatchMessageNow, runSchedulerTick } from './scheduler.ts';
 import {
   buildAppStatePayload,
   buildTodaySummary,
@@ -22,22 +24,29 @@ import {
   getPublicSettingsForUser,
   getStore,
   getUserSettings,
+  getZonedParts,
   hashPassword,
   isValidUsername,
   migrateOrphanDataToUser,
   normalizeUsername,
   persistStore,
+  readMediaBuffer,
   resolveUploadPath,
   type StoredUser,
   toPublicBot,
   toPublicUser,
   UPLOADS_DIR,
+  uploadMediaToStorage,
   verifyPassword,
 } from './store.ts';
 import {
   discoverBotChats,
+  discoverBotPrivateUsers,
+  fetchTelegramFileBuffer,
+  getUserProfilePhotoFileId,
   isSafeHttpUrl,
   isValidTelegramTokenFormat,
+  sendScheduledPayloadToChat,
   verifyBotToken,
   verifyChat,
 } from './telegram.ts';
@@ -234,7 +243,10 @@ function sanitizeButtons(input: unknown): InlineButton[] {
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as Record<string, unknown>;
     const text = typeof item.text === 'string' ? item.text.trim().slice(0, 64) : '';
-    const url = typeof item.url === 'string' ? item.url.trim() : '';
+    let url = typeof item.url === 'string' ? item.url.trim() : '';
+    if (url && !/^https?:\/\//i.test(url)) {
+      url = `https://${url}`;
+    }
     if (!text || !isSafeHttpUrl(url)) continue;
     const row = Number.isInteger(Number(item.row)) ? Math.max(0, Math.min(23, Number(item.row))) : result.length;
     result.push({
@@ -252,7 +264,7 @@ function sanitizeMedia(input: unknown, kind: 'photo' | 'video' | 'audio', userId
   const raw = input as Record<string, unknown>;
   const fileName = typeof raw.fileName === 'string' ? raw.fileName.trim() : '';
   const resolved = resolveUploadPath(fileName);
-  if (!resolved || !fs.existsSync(resolved)) return null;
+  if (!resolved) return null;
   const store = getStore();
   const recordedOwner = store.mediaOwners[fileName];
   if (recordedOwner && recordedOwner !== userId) {
@@ -494,8 +506,18 @@ export function createApiApp(hooks?: {
     res.json({ ok: true });
   });
 
+  // Cron / serverless scheduler tick endpoint
+  app.all('/api/cron/tick', async (_req, res) => {
+    try {
+      await runSchedulerTick();
+      res.json({ ok: true, checkedAt: new Date().toISOString() });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
   // Media preview route (strictly scoped to owner or admin)
-  app.get('/api/media/:fileName', (req, res) => {
+  app.get('/api/media/:fileName', async (req, res) => {
     const token = extractBearerToken(req) || (typeof req.query.token === 'string' ? req.query.token : undefined);
     const user = resolveSessionUser(token);
     if (!user) {
@@ -504,7 +526,7 @@ export function createApiApp(hooks?: {
     }
     const rawName = String(req.params.fileName || '');
     const resolved = resolveUploadPath(rawName);
-    if (!resolved || !fs.existsSync(resolved)) {
+    if (!resolved) {
       res.status(404).json({ error: 'Arquivo não encontrado.' });
       return;
     }
@@ -514,9 +536,33 @@ export function createApiApp(hooks?: {
       res.status(403).json({ error: 'Acesso negado a este arquivo.' });
       return;
     }
+    const buffer = await readMediaBuffer(rawName);
+    if (!buffer) {
+      res.status(404).json({ error: 'Arquivo não encontrado.' });
+      return;
+    }
+    const ext = rawName.split('.').pop()?.toLowerCase() || '';
+    const mimeMap: Record<string, string> = {
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      mp4: 'video/mp4',
+      mov: 'video/quicktime',
+      webm: 'video/webm',
+      mkv: 'video/x-matroska',
+      mpeg: 'video/mpeg',
+      mp3: 'audio/mpeg',
+      ogg: 'audio/ogg',
+      wav: 'audio/wav',
+      m4a: 'audio/mp4',
+      aac: 'audio/aac',
+    };
+    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.sendFile(resolved);
+    res.send(buffer);
   });
 
   // Protected user workspace routes
@@ -524,9 +570,9 @@ export function createApiApp(hooks?: {
     res.json(buildAppStatePayload(req.user!.id));
   });
 
-  // Upload local photo, video or audio file (tracked to authenticated user)
+  // Upload local photo, video or audio file (tracked to authenticated user & stored in Supabase Storage)
   app.post('/api/upload', requireAuth, (req: AuthedRequest, res) => {
-    uploadMiddleware.single('file')(req, res, (err: unknown) => {
+    uploadMiddleware.single('file')(req, res, async (err: unknown) => {
       if (err) {
         const message = err instanceof Error ? err.message : 'Falha ao enviar arquivo.';
         res.status(400).json({ error: message });
@@ -536,6 +582,14 @@ export function createApiApp(hooks?: {
         res.status(400).json({ error: 'Nenhum arquivo recebido.' });
         return;
       }
+      try {
+        const buffer = fs.readFileSync(req.file.path);
+        await uploadMediaToStorage(req.file.filename, buffer, req.file.mimetype);
+      } catch (uploadErr) {
+        res.status(500).json({ error: sanitizeErrorMessage(uploadErr) });
+        return;
+      }
+
       const isPhoto = Boolean(ALLOWED_PHOTO_MIMES[req.file.mimetype]);
       const isVideo = Boolean(ALLOWED_VIDEO_MIMES[req.file.mimetype]);
       const kind: 'photo' | 'video' | 'audio' = isPhoto ? 'photo' : isVideo ? 'video' : 'audio';
@@ -700,6 +754,253 @@ export function createApiApp(hooks?: {
         totalUpdates,
         importedCount,
       });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  // Sync private chat users who interacted with this bot
+  app.post('/api/bots/:id/sync-users', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const userId = req.user!.id;
+      const store = getStore();
+      const bot = store.bots.find((b) => b.id === req.params.id && b.ownerId === userId);
+      if (!bot) {
+        res.status(404).json({ error: 'Bot não encontrado.' });
+        return;
+      }
+      const discovered = await discoverBotPrivateUsers(bot.token);
+      const nowIso = new Date().toISOString();
+      let syncedCount = 0;
+
+      for (const item of discovered) {
+        const recordId = `${userId}:${bot.id}:${item.telegramUserId}`;
+        const existing = store.botUsers.find((u) => u.id === recordId);
+        if (existing) {
+          existing.firstName = item.firstName;
+          existing.lastName = item.lastName;
+          existing.username = item.username;
+          existing.languageCode = item.languageCode;
+          existing.isPremium = item.isPremium;
+          if (item.photoFileId) {
+            existing.photoFileId = item.photoFileId;
+            existing.photoUrl = `/api/bot-users/${encodeURIComponent(recordId)}/photo`;
+          }
+          if (item.lastMessageText) {
+            existing.lastMessageText = item.lastMessageText;
+          }
+          if (new Date(item.lastSeenAt).getTime() > new Date(existing.lastSeenAt).getTime()) {
+            existing.lastSeenAt = item.lastSeenAt;
+            existing.interactionCount += item.interactionCount;
+          }
+        } else {
+          const created: BotUser = {
+            id: recordId,
+            ownerId: userId,
+            botId: bot.id,
+            telegramUserId: item.telegramUserId,
+            firstName: item.firstName,
+            lastName: item.lastName,
+            username: item.username,
+            languageCode: item.languageCode,
+            isPremium: item.isPremium,
+            photoFileId: item.photoFileId,
+            photoUrl: item.photoFileId ? `/api/bot-users/${encodeURIComponent(recordId)}/photo` : undefined,
+            lastMessageText: item.lastMessageText,
+            interactionCount: item.interactionCount,
+            firstSeenAt: item.lastSeenAt || nowIso,
+            lastSeenAt: item.lastSeenAt || nowIso,
+          };
+          store.botUsers.unshift(created);
+          syncedCount++;
+        }
+      }
+
+      persistStore();
+      broadcastUserState(userId);
+      const botUsers = store.botUsers
+        .filter((u) => u.ownerId === userId)
+        .sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime());
+
+      res.json({
+        syncedCount,
+        totalDetected: discovered.length,
+        botUsers,
+      });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  // Stream a bot user's Telegram profile photo securely
+  app.get('/api/bot-users/:id/photo', async (req, res) => {
+    const token = extractBearerToken(req) || (typeof req.query.token === 'string' ? req.query.token : undefined);
+    const user = resolveSessionUser(token);
+    if (!user) {
+      res.status(401).json({ error: 'Não autorizado.' });
+      return;
+    }
+    const store = getStore();
+    const target = store.botUsers.find((u) => u.id === req.params.id && (u.ownerId === user.id || user.role === 'admin'));
+    if (!target) {
+      res.status(404).json({ error: 'Usuário do bot não encontrado.' });
+      return;
+    }
+    const bot = store.bots.find((b) => b.id === target.botId && b.ownerId === target.ownerId);
+    if (!bot) {
+      res.status(404).json({ error: 'Bot não encontrado.' });
+      return;
+    }
+
+    let fileId = target.photoFileId;
+    if (!fileId) {
+      fileId = await getUserProfilePhotoFileId(bot.token, target.telegramUserId);
+      if (fileId) {
+        target.photoFileId = fileId;
+        target.photoUrl = `/api/bot-users/${encodeURIComponent(target.id)}/photo`;
+        persistStore();
+      }
+    }
+    if (!fileId) {
+      res.status(404).json({ error: 'Usuário sem foto de perfil.' });
+      return;
+    }
+
+    let fetched = await fetchTelegramFileBuffer(bot.token, fileId);
+    if (!fetched) {
+      // Refresh file_id in case it expired
+      const freshId = await getUserProfilePhotoFileId(bot.token, target.telegramUserId);
+      if (freshId) {
+        target.photoFileId = freshId;
+        persistStore();
+        fetched = await fetchTelegramFileBuffer(bot.token, freshId);
+      }
+    }
+    if (!fetched) {
+      res.status(404).json({ error: 'Foto indisponível.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', fetched.contentType);
+    res.setHeader('Cache-Control', 'private, max-age=1800');
+    res.send(fetched.buffer);
+  });
+
+  // Immediate PV broadcast to selected bot users
+  app.post('/api/bot-users/broadcast', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const userId = req.user!.id;
+      const store = getStore();
+      const body = req.body ?? {};
+      const botUserIds = Array.isArray(body.botUserIds)
+        ? body.botUserIds.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      const text = typeof body.text === 'string' ? body.text.slice(0, 4096) : '';
+      const parseMode: ParseMode = body.parseMode === 'HTML' ? 'HTML' : 'none';
+      const photo = sanitizeMedia(body.photo, 'photo', userId);
+      const video = sanitizeMedia(body.video, 'video', userId);
+      const audio = sanitizeMedia(body.audio, 'audio', userId);
+      const buttons = sanitizeButtons(body.buttons);
+      const disableWebPreview = Boolean(body.disableWebPreview);
+
+      if (!text.trim() && !photo && !video && !audio) {
+        res.status(400).json({ error: 'Adicione um texto, foto, vídeo ou áudio para enviar no PV.' });
+        return;
+      }
+
+      const targets = store.botUsers.filter((u) => u.ownerId === userId && botUserIds.includes(u.id));
+      if (targets.length === 0) {
+        res.status(400).json({ error: 'Selecione pelo menos um usuário para disparo no PV.' });
+        return;
+      }
+
+      const userSettings = getUserSettings(store, userId);
+      const { dateKey, time } = getZonedParts(new Date(), userSettings.timezone);
+      const nowIso = new Date().toISOString();
+      const tempMessage: ScheduledMessage = {
+        id: crypto.randomUUID(),
+        ownerId: userId,
+        title: `Disparo PV (${targets.length})`,
+        text,
+        parseMode,
+        days: [],
+        time,
+        botId: 'chat_default',
+        chatIds: [],
+        photo,
+        video,
+        audio,
+        buttons,
+        disableWebPreview,
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const mediaParts: string[] = [];
+      if (photo) mediaParts.push('Foto');
+      if (video) mediaParts.push('Vídeo');
+      if (audio) mediaParts.push(audio.audioMode === 'voice' ? 'Voz' : 'Áudio');
+      if (text.trim()) mediaParts.push('Texto');
+      if (buttons.length > 0) mediaParts.push(`${buttons.length} ${buttons.length === 1 ? 'botão' : 'botões'}`);
+      const mediaSummary = mediaParts.join(' + ') || 'Texto';
+
+      let sent = 0;
+      let failed = 0;
+      const total = targets.length;
+
+      for (const target of targets) {
+        const bot = store.bots.find((b) => b.id === target.botId && b.ownerId === userId);
+        const logNow = new Date().toISOString();
+        const displayName = [target.firstName, target.lastName].filter(Boolean).join(' ');
+        const log: DeliveryLog = {
+          id: crypto.randomUUID(),
+          ownerId: userId,
+          messageId: tempMessage.id,
+          messageTitle: `PV: ${displayName}${target.username ? ` (@${target.username})` : ''}`,
+          botId: bot?.id || target.botId,
+          botLabel: bot?.label || 'Bot não encontrado',
+          botUsername: bot?.username || '',
+          chatRecordId: target.id,
+          chatId: target.telegramUserId,
+          chatTitle: displayName,
+          chatType: 'private',
+          trigger: 'manual',
+          mediaSummary,
+          scheduledDateKey: dateKey,
+          scheduledTime: time,
+          status: 'sending',
+          createdAt: logNow,
+          updatedAt: logNow,
+        };
+        store.logs.unshift(log);
+
+        const startedAt = Date.now();
+        try {
+          if (!bot) throw new Error('Bot vinculado não encontrado.');
+          if (!bot.active) throw new Error(`O bot "${bot.label}" está pausado.`);
+          const result = await sendScheduledPayloadToChat(bot.token, target.telegramUserId, tempMessage);
+          log.status = 'sent';
+          log.telegramMessageId = result.messageId;
+          log.durationMs = Date.now() - startedAt;
+          log.updatedAt = new Date().toISOString();
+          sent++;
+        } catch (err) {
+          log.status = 'failed';
+          log.errorMessage = err instanceof Error ? err.message : 'Falha ao enviar no PV.';
+          log.durationMs = Date.now() - startedAt;
+          log.updatedAt = new Date().toISOString();
+          failed++;
+        }
+
+        if (targets.length > 1) {
+          await new Promise((r) => setTimeout(r, 80));
+        }
+      }
+
+      persistStore();
+      broadcastUserState(userId);
+      res.json({ sent, failed, total });
     } catch (err) {
       res.status(400).json({ error: sanitizeErrorMessage(err) });
     }

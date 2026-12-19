@@ -3,6 +3,7 @@ import { Menu, Plus } from 'lucide-react';
 import { api, setSessionToken, useLiveEvents } from './api';
 import { AccountsChatsView } from './components/AccountsChatsView';
 import { AuthGate } from './components/AuthGate';
+import { BotUsersView } from './components/BotUsersView';
 import { ComposerModal } from './components/ComposerModal';
 import { ReportsView } from './components/ReportsView';
 import { SchedulerView } from './components/SchedulerView';
@@ -154,6 +155,23 @@ export default function App() {
   }, []);
 
   const wsConnected = useLiveEvents(authReady && !needsLogin, handleLiveEvent);
+
+  // Serverless fallback: when WebSocket is unavailable (e.g. Vercel), trigger scheduler tick & refresh state every 20s
+  useEffect(() => {
+    if (!authReady || needsLogin || wsConnected) return;
+    const runFallbackTick = async () => {
+      try {
+        await api.cronTick();
+        await loadState();
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+    const timer = window.setInterval(() => {
+      void runFallbackTick();
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [authReady, needsLogin, wsConnected, loadState]);
 
   const openNewComposer = () => {
     setEditingMessage(null);
@@ -372,6 +390,15 @@ export default function App() {
             <AccountsChatsView
               bots={state.bots}
               chats={state.chats}
+              onRefresh={loadState}
+              onToast={showToast}
+            />
+          )}
+
+          {section === 'pv-users' && (
+            <BotUsersView
+              bots={state.bots}
+              botUsers={state.botUsers ?? []}
               onRefresh={loadState}
               onToast={showToast}
             />

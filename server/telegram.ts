@@ -1,6 +1,5 @@
-import fs from 'node:fs';
 import type { ChatType, DiscoveredChat, InlineButton, ScheduledMessage } from '../src/types.ts';
-import { resolveUploadPath } from './store.ts';
+import { readMediaBuffer } from './store.ts';
 
 const TELEGRAM_API_BASE = 'https://api.telegram.org';
 
@@ -159,6 +158,16 @@ interface TelegramRawChat {
   type?: string;
 }
 
+interface TelegramRawUser {
+  id: number;
+  is_bot?: boolean;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  language_code?: string;
+  is_premium?: boolean;
+}
+
 interface TelegramRawUpdate {
   update_id: number;
   my_chat_member?: {
@@ -171,11 +180,24 @@ interface TelegramRawUpdate {
   };
   message?: {
     chat: TelegramRawChat;
+    from?: TelegramRawUser;
+    text?: string;
+    caption?: string;
     date: number;
   };
   edited_message?: {
     chat: TelegramRawChat;
+    from?: TelegramRawUser;
+    text?: string;
+    caption?: string;
     date: number;
+  };
+  callback_query?: {
+    from?: TelegramRawUser;
+    message?: {
+      chat: TelegramRawChat;
+    };
+    data?: string;
   };
   channel_post?: {
     chat: TelegramRawChat;
@@ -392,12 +414,11 @@ async function sendPhotoAttachment(
   replyMarkupStr: string | undefined,
 ): Promise<{ messageId: number }> {
   const photo = message.photo!;
-  const filePath = resolveUploadPath(photo.fileName);
-  if (!filePath || !fs.existsSync(filePath)) {
-    throw new Error('Arquivo de foto não encontrado no servidor.');
+  const buffer = await readMediaBuffer(photo.fileName);
+  if (!buffer) {
+    throw new Error('Arquivo de foto não encontrado no armazenamento.');
   }
-  const buffer = fs.readFileSync(filePath);
-  const blob = new Blob([buffer], { type: photo.mimeType || 'image/jpeg' });
+  const blob = new Blob([new Uint8Array(buffer)], { type: photo.mimeType || 'image/jpeg' });
   const form = new FormData();
   form.append('chat_id', chatId.trim());
   form.append('photo', blob, photo.originalName || photo.fileName);
@@ -423,12 +444,11 @@ async function sendVideoAttachment(
   replyMarkupStr: string | undefined,
 ): Promise<{ messageId: number }> {
   const video = message.video!;
-  const filePath = resolveUploadPath(video.fileName);
-  if (!filePath || !fs.existsSync(filePath)) {
-    throw new Error('Arquivo de vídeo não encontrado no servidor.');
+  const buffer = await readMediaBuffer(video.fileName);
+  if (!buffer) {
+    throw new Error('Arquivo de vídeo não encontrado no armazenamento.');
   }
-  const buffer = fs.readFileSync(filePath);
-  const blob = new Blob([buffer], { type: video.mimeType || 'video/mp4' });
+  const blob = new Blob([new Uint8Array(buffer)], { type: video.mimeType || 'video/mp4' });
   const form = new FormData();
   form.append('chat_id', chatId.trim());
   form.append('video', blob, video.originalName || video.fileName);
@@ -455,12 +475,11 @@ async function sendAudioAttachment(
   replyMarkupStr: string | undefined,
 ): Promise<{ messageId: number }> {
   const audio = message.audio!;
-  const filePath = resolveUploadPath(audio.fileName);
-  if (!filePath || !fs.existsSync(filePath)) {
-    throw new Error('Arquivo de áudio não encontrado no servidor.');
+  const buffer = await readMediaBuffer(audio.fileName);
+  if (!buffer) {
+    throw new Error('Arquivo de áudio não encontrado no armazenamento.');
   }
-  const buffer = fs.readFileSync(filePath);
-  const blob = new Blob([buffer], { type: audio.mimeType || 'audio/mpeg' });
+  const blob = new Blob([new Uint8Array(buffer)], { type: audio.mimeType || 'audio/mpeg' });
   const isVoice = audio.audioMode === 'voice';
   const method = isVoice ? 'sendVoice' : 'sendAudio';
   const field = isVoice ? 'voice' : 'audio';
@@ -479,4 +498,125 @@ async function sendAudioAttachment(
   }
   const result = await callTelegramMultipart<{ message_id: number }>(token, method, form);
   return { messageId: result.message_id };
+}
+
+export interface DiscoveredPrivateUser {
+  telegramUserId: string;
+  firstName: string;
+  lastName?: string;
+  username?: string;
+  languageCode?: string;
+  isPremium: boolean;
+  photoFileId?: string;
+  lastMessageText?: string;
+  interactionCount: number;
+  lastSeenAt: string;
+}
+
+export async function getUserProfilePhotoFileId(token: string, telegramUserId: string): Promise<string | undefined> {
+  try {
+    const res = await callTelegramJson<{
+      total_count: number;
+      photos?: Array<Array<{ file_id: string; width: number; height: number }>>;
+    }>(token, 'getUserProfilePhotos', {
+      user_id: Number(telegramUserId),
+      limit: 1,
+    });
+    const sizes = res.photos?.[0];
+    if (!sizes || sizes.length === 0) return undefined;
+    return sizes[sizes.length - 1].file_id;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function fetchTelegramFileBuffer(
+  token: string,
+  fileId: string,
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  try {
+    const fileInfo = await callTelegramJson<{ file_path?: string }>(token, 'getFile', { file_id: fileId });
+    if (!fileInfo.file_path) return null;
+    const url = `${TELEGRAM_API_BASE}/file/bot${token.trim()}/${fileInfo.file_path}`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const arrayBuf = await res.arrayBuffer();
+    const contentType = res.headers.get('content-type') || 'image/jpeg';
+    return { buffer: Buffer.from(arrayBuf), contentType };
+  } catch {
+    return null;
+  }
+}
+
+export async function discoverBotPrivateUsers(token: string): Promise<DiscoveredPrivateUser[]> {
+  let updates: TelegramRawUpdate[];
+  try {
+    updates = await callTelegramJson<TelegramRawUpdate[]>(token, 'getUpdates', {
+      limit: 100,
+      timeout: 0,
+      allowed_updates: ['message', 'edited_message', 'callback_query'],
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (message.toLowerCase().includes('webhook')) {
+      throw new Error(
+        'Este bot está usando um webhook externo ativo no Telegram. Desative o webhook antes de sincronizar usuários.',
+      );
+    }
+    throw err;
+  }
+
+  const usersMap = new Map<string, DiscoveredPrivateUser>();
+
+  const record = (from: TelegramRawUser | undefined, text: string | undefined, unixDate: number | undefined) => {
+    if (!from || from.is_bot || typeof from.id !== 'number') return;
+    const uid = String(from.id);
+    const seenAt = unixDate ? new Date(unixDate * 1000).toISOString() : new Date().toISOString();
+    const existing = usersMap.get(uid);
+    if (existing) {
+      existing.interactionCount += 1;
+      if (seenAt >= existing.lastSeenAt) {
+        existing.lastSeenAt = seenAt;
+        if (text) existing.lastMessageText = text.slice(0, 200);
+        existing.firstName = from.first_name || existing.firstName;
+        existing.lastName = from.last_name ?? existing.lastName;
+        existing.username = from.username ?? existing.username;
+        existing.languageCode = from.language_code ?? existing.languageCode;
+        existing.isPremium = Boolean(from.is_premium);
+      }
+      return;
+    }
+    usersMap.set(uid, {
+      telegramUserId: uid,
+      firstName: from.first_name || from.username || `Usuário ${uid}`,
+      lastName: from.last_name,
+      username: from.username,
+      languageCode: from.language_code,
+      isPremium: Boolean(from.is_premium),
+      lastMessageText: text ? text.slice(0, 200) : undefined,
+      interactionCount: 1,
+      lastSeenAt: seenAt,
+    });
+  };
+
+  for (const upd of updates) {
+    if (upd.message?.chat?.type === 'private') {
+      record(upd.message.from, upd.message.text || upd.message.caption, upd.message.date);
+    }
+    if (upd.edited_message?.chat?.type === 'private') {
+      record(upd.edited_message.from, upd.edited_message.text || upd.edited_message.caption, upd.edited_message.date);
+    }
+    if (upd.callback_query?.message?.chat?.type === 'private') {
+      record(upd.callback_query.from, upd.callback_query.data, undefined);
+    }
+  }
+
+  const list = Array.from(usersMap.values());
+  await Promise.all(
+    list.map(async (u) => {
+      u.photoFileId = await getUserProfilePhotoFileId(token, u.telegramUserId);
+    }),
+  );
+
+  return list.sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime());
 }

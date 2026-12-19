@@ -174,10 +174,29 @@ export interface TodaySummary {
   botBreakdown: { botId: string; name: string; enviadas: number; falhas: number }[];
 }
 
+export interface BotUser {
+  id: string;
+  ownerId: string;
+  botId: string;
+  telegramUserId: string;
+  firstName: string;
+  lastName?: string;
+  username?: string;
+  languageCode?: string;
+  isPremium: boolean;
+  photoFileId?: string;
+  photoUrl?: string;
+  lastMessageText?: string;
+  interactionCount: number;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
 export interface AppStatePayload {
   user: PublicUser;
   bots: BotAccountPublic[];
   chats: TargetChat[];
+  botUsers: BotUser[];
   messages: ScheduledMessage[];
   logs: DeliveryLog[];
   settings: AppSettings;

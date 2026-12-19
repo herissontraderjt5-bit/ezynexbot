@@ -4,6 +4,7 @@ import type {
   AppStatePayload,
   AuthStatusResponse,
   BotAccountPublic,
+  BotUser,
   ChatType,
   DayOfWeek,
   DiscoveredChat,
@@ -101,6 +102,26 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ autoImport }),
     }),
+  syncBotUsers: (id: string) =>
+    apiRequest<{ syncedCount: number; totalDetected: number; botUsers: BotUser[] }>(
+      `/api/bots/${encodeURIComponent(id)}/sync-users`,
+      { method: 'POST' },
+    ),
+  broadcastBotUsers: (payload: {
+    botUserIds: string[];
+    text: string;
+    parseMode: ParseMode;
+    photo: MediaAttachment | null;
+    video: MediaAttachment | null;
+    audio: MediaAttachment | null;
+    buttons: InlineButton[];
+    disableWebPreview: boolean;
+  }) =>
+    apiRequest<{ sent: number; failed: number; total: number }>('/api/bot-users/broadcast', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  cronTick: () => apiRequest<{ ok: boolean; checkedAt: string }>('/api/cron/tick', { method: 'POST' }),
   deleteBot: (id: string) => apiRequest<{ ok: boolean }>(`/api/bots/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   addChat: (payload: { chatId: string; title?: string; botId: string; type?: ChatType; verify?: boolean }) =>
     apiRequest<{ chat: TargetChat; updated: boolean }>('/api/chats', {

@@ -7,6 +7,7 @@ import type {
   AppSettings,
   AppStatePayload,
   BotAccountPublic,
+  BotUser,
   DayOfWeek,
   DeliveryLog,
   MediaAttachment,
@@ -60,6 +61,7 @@ export interface StoreSchema {
   registrationEnabled: boolean;
   bots: StoredBotAccount[];
   chats: TargetChat[];
+  botUsers: BotUser[];
   messages: ScheduledMessage[];
   logs: DeliveryLog[];
   lastRunKeys: Record<string, string>; // key: `${dateKey}:${messageId}:${time}` -> ISO
@@ -88,6 +90,7 @@ const DEFAULT_STORE: StoreSchema = {
   registrationEnabled: false,
   bots: [],
   chats: [],
+  botUsers: [],
   messages: [],
   logs: [],
   lastRunKeys: {},
@@ -189,6 +192,47 @@ function chatToRow(c: TargetChat) {
     active: c.active,
     verified_at: c.verifiedAt ?? null,
     created_at: c.createdAt,
+  };
+}
+
+function rowToBotUser(row: Record<string, unknown>): BotUser {
+  const id = String(row.id);
+  const photoFileId = row.photo_file_id ? String(row.photo_file_id) : undefined;
+  return {
+    id,
+    ownerId: String(row.owner_id),
+    botId: String(row.bot_id),
+    telegramUserId: String(row.telegram_user_id),
+    firstName: String(row.first_name),
+    lastName: row.last_name ? String(row.last_name) : undefined,
+    username: row.username ? String(row.username) : undefined,
+    languageCode: row.language_code ? String(row.language_code) : undefined,
+    isPremium: Boolean(row.is_premium),
+    photoFileId,
+    photoUrl: photoFileId ? `/api/bot-users/${encodeURIComponent(id)}/photo` : undefined,
+    lastMessageText: row.last_message_text ? String(row.last_message_text) : undefined,
+    interactionCount: Number(row.interaction_count ?? 1),
+    firstSeenAt: String(row.first_seen_at),
+    lastSeenAt: String(row.last_seen_at),
+  };
+}
+
+function botUserToRow(u: BotUser) {
+  return {
+    id: u.id,
+    owner_id: u.ownerId,
+    bot_id: u.botId,
+    telegram_user_id: u.telegramUserId,
+    first_name: u.firstName,
+    last_name: u.lastName ?? null,
+    username: u.username ?? null,
+    language_code: u.languageCode ?? null,
+    is_premium: u.isPremium,
+    photo_file_id: u.photoFileId ?? null,
+    last_message_text: u.lastMessageText ?? null,
+    interaction_count: u.interactionCount,
+    first_seen_at: u.firstSeenAt,
+    last_seen_at: u.lastSeenAt,
   };
 }
 
@@ -371,6 +415,7 @@ async function syncSnapshotToSupabase(next: StoreSchema): Promise<void> {
 
   await syncTableRows('bots', 'id', prev.bots.map(botToRow), next.bots.map(botToRow));
   await syncTableRows('chats', 'id', prev.chats.map(chatToRow), next.chats.map(chatToRow));
+  await syncTableRows('bot_users', 'id', prev.botUsers.map(botUserToRow), next.botUsers.map(botUserToRow));
   await syncTableRows('messages', 'id', prev.messages.map(messageToRow), next.messages.map(messageToRow));
   await syncTableRows('delivery_logs', 'id', prev.logs.map(logToRow), next.logs.map(logToRow));
 
@@ -435,6 +480,7 @@ export async function initStore(forceRefresh = false): Promise<StoreSchema> {
     userSettingsRes,
     botsRes,
     chatsRes,
+    botUsersRes,
     messagesRes,
     logsRes,
     mediaOwnersRes,
@@ -446,6 +492,7 @@ export async function initStore(forceRefresh = false): Promise<StoreSchema> {
     supabase.from('user_settings').select('*'),
     supabase.from('bots').select('*'),
     supabase.from('chats').select('*'),
+    supabase.from('bot_users').select('*').order('last_seen_at', { ascending: false }),
     supabase.from('messages').select('*').order('created_at', { ascending: false }),
     supabase.from('delivery_logs').select('*').order('created_at', { ascending: false }).limit(3000),
     supabase.from('media_owners').select('*'),
@@ -459,6 +506,7 @@ export async function initStore(forceRefresh = false): Promise<StoreSchema> {
     userSettingsRes.error,
     botsRes.error,
     chatsRes.error,
+    botUsersRes.error,
     messagesRes.error,
     logsRes.error,
     mediaOwnersRes.error,
@@ -514,6 +562,7 @@ export async function initStore(forceRefresh = false): Promise<StoreSchema> {
     registrationEnabled: typeof regVal?.enabled === 'boolean' ? regVal.enabled : false,
     bots: (botsRes.data ?? []).map(rowToBot),
     chats: (chatsRes.data ?? []).map(rowToChat),
+    botUsers: (botUsersRes.data ?? []).map(rowToBotUser),
     messages: (messagesRes.data ?? []).map(rowToMessage),
     logs: (logsRes.data ?? []).map(rowToLog),
     lastRunKeys,
@@ -548,6 +597,7 @@ export async function initStore(forceRefresh = false): Promise<StoreSchema> {
         registrationEnabled: typeof legacy.registrationEnabled === 'boolean' ? legacy.registrationEnabled : false,
         bots: Array.isArray(legacy.bots) ? legacy.bots : [],
         chats: Array.isArray(legacy.chats) ? legacy.chats : [],
+        botUsers: [],
         messages: Array.isArray(legacy.messages) ? legacy.messages : [],
         logs: Array.isArray(legacy.logs) ? legacy.logs : [],
         lastRunKeys: legacy.lastRunKeys && typeof legacy.lastRunKeys === 'object' ? legacy.lastRunKeys : {},
@@ -711,6 +761,40 @@ export function resolveUploadPath(fileName: string): string | null {
   return resolved;
 }
 
+export async function uploadMediaToStorage(fileName: string, buffer: Buffer, contentType: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase.storage.from('media').upload(fileName, buffer, {
+    contentType,
+    upsert: true,
+  });
+  if (error) {
+    throw new Error(`Falha ao salvar mídia no Supabase Storage: ${error.message}`);
+  }
+}
+
+export async function readMediaBuffer(fileName: string): Promise<Buffer | null> {
+  const localPath = resolveUploadPath(fileName);
+  if (localPath && fs.existsSync(localPath)) {
+    return fs.readFileSync(localPath);
+  }
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.storage.from('media').download(fileName);
+  if (error || !data) {
+    return null;
+  }
+  const arrayBuf = await data.arrayBuffer();
+  const buffer = Buffer.from(arrayBuf);
+  if (localPath) {
+    try {
+      ensureDirs();
+      fs.writeFileSync(localPath, buffer);
+    } catch {
+      // Ignore local cache write errors on read-only environments
+    }
+  }
+  return buffer;
+}
+
 export function deleteMediaFileIfUnused(media: MediaAttachment | null | undefined, excludeMessageId?: string): void {
   if (!media?.fileName) return;
   const store = getStore();
@@ -732,6 +816,8 @@ export function deleteMediaFileIfUnused(media: MediaAttachment | null | undefine
       // Ignore cleanup errors
     }
   }
+  const supabase = getSupabaseClient();
+  void supabase.storage.from('media').remove([media.fileName]).catch(() => {});
 }
 
 export function getZonedParts(date: Date, timeZone: string): {
@@ -943,6 +1029,9 @@ export function buildAppStatePayload(userId: string): AppStatePayload {
     user: toPublicUser(user),
     bots: store.bots.filter((b) => b.ownerId === userId).map(toPublicBot),
     chats: store.chats.filter((c) => c.ownerId === userId),
+    botUsers: store.botUsers
+      .filter((u) => u.ownerId === userId)
+      .sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime()),
     messages: enrichMessagesWithToday(store, userId),
     logs: store.logs.filter((l) => l.ownerId === userId).slice(0, 300),
     settings: getPublicSettingsForUser(store, userId),
