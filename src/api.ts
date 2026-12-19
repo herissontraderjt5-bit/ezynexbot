@@ -81,14 +81,32 @@ export const api = {
     }),
   logout: () => apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   getState: () => apiRequest<AppStatePayload>('/api/state'),
-  uploadMedia: (file: File, audioMode?: 'audio' | 'voice') => {
-    const form = new FormData();
-    form.append('file', file);
-    if (audioMode) form.append('audioMode', audioMode);
-    return apiRequest<MediaAttachment>('/api/upload', {
+  uploadMedia: async (file: File, audioMode?: 'audio' | 'voice'): Promise<MediaAttachment> => {
+    const { signedUrl, attachment } = await apiRequest<{
+      signedUrl: string;
+      attachment: MediaAttachment;
+    }>('/api/upload/signed-url', {
       method: 'POST',
-      body: form,
+      body: JSON.stringify({
+        originalName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        audioMode,
+      }),
     });
+
+    const uploadRes = await fetch(signedUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+      },
+      body: file,
+    });
+    if (!uploadRes.ok) {
+      const detail = await uploadRes.text().catch(() => '');
+      throw new Error(`Falha ao enviar arquivo para o Storage (${uploadRes.status})${detail ? `: ${detail.slice(0, 100)}` : ''}`);
+    }
+    return attachment;
   },
   addBot: (token: string, label?: string) =>
     apiRequest<{ bot: BotAccountPublic; updated: boolean }>('/api/bots', {

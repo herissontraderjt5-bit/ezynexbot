@@ -635,6 +635,74 @@ export function createApiApp(hooks?: {
     res.json(buildAppStatePayload(req.user!.id));
   });
 
+  // Direct-to-Supabase Storage signed upload URL (supports up to 50 MB without Vercel body limits)
+  app.post('/api/upload/signed-url', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const originalName = typeof req.body?.originalName === 'string' ? req.body.originalName.trim() : 'arquivo';
+      const mimeType = typeof req.body?.mimeType === 'string' && req.body.mimeType.trim()
+        ? req.body.mimeType.trim()
+        : 'application/octet-stream';
+      const sizeBytes = Number(req.body?.sizeBytes || 0);
+      const audioMode: AudioMode = req.body?.audioMode === 'voice' ? 'voice' : 'audio';
+
+      if (sizeBytes > 50 * 1024 * 1024) {
+        res.status(400).json({ error: 'O arquivo excede o limite de 50 MB do Telegram.' });
+        return;
+      }
+
+      const ext = resolveUploadExtension({
+        mimetype: mimeType,
+        originalname: originalName,
+      } as Express.Multer.File);
+      if (!ext) {
+        res.status(400).json({ error: 'Formato de arquivo não suportado.' });
+        return;
+      }
+
+      const fileName = `${crypto.randomUUID()}${ext}`;
+      const supabase = getSupabaseClient();
+      const { data, error } = await supabase.storage.from('media').createSignedUploadUrl(fileName);
+      if (error || !data?.signedUrl) {
+        res.status(500).json({ error: error?.message || 'Falha ao gerar URL de upload.' });
+        return;
+      }
+
+      const isPhoto = Boolean(ALLOWED_PHOTO_MIMES[mimeType]);
+      const isVideo = Boolean(ALLOWED_VIDEO_MIMES[mimeType]);
+      const isAudio = Boolean(ALLOWED_AUDIO_MIMES[mimeType]);
+      const kind: 'photo' | 'video' | 'audio' | 'document' = isPhoto
+        ? 'photo'
+        : isVideo
+          ? 'video'
+          : isAudio
+            ? 'audio'
+            : 'document';
+
+      const store = getStore();
+      store.mediaOwners[fileName] = req.user!.id;
+      persistStore();
+
+      const attachment: MediaAttachment = {
+        id: crypto.randomUUID(),
+        kind,
+        fileName,
+        originalName: originalName.slice(0, 120),
+        mimeType,
+        sizeBytes,
+        url: `/api/media/${encodeURIComponent(fileName)}`,
+        ...(kind === 'audio' ? { audioMode } : {}),
+        uploadedAt: new Date().toISOString(),
+      };
+
+      res.status(201).json({
+        signedUrl: data.signedUrl,
+        attachment,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
   // Upload local photo, video or audio file (tracked to authenticated user & stored in Supabase Storage)
   app.post('/api/upload', requireAuth, (req: AuthedRequest, res) => {
     uploadMiddleware.single('file')(req, res, async (err: unknown) => {
