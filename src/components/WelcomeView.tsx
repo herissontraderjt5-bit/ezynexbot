@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
+  Download,
+  FileText,
   Image as ImageIcon,
   Link2,
   Loader2,
@@ -15,6 +17,7 @@ import type {
   BotWelcomeConfig,
   InlineButton,
   MediaAttachment,
+  WelcomeDownloadButton,
 } from '../types';
 
 interface WelcomeViewProps {
@@ -30,10 +33,12 @@ function defaultDraft(bot?: BotAccountPublic): BotWelcomeConfig {
     pvText: bot?.welcomeConfig?.pvText ?? 'Olá {nome}! 👋 Seja bem-vindo(a)!',
     pvPhoto: bot?.welcomeConfig?.pvPhoto ?? null,
     pvButtons: bot?.welcomeConfig?.pvButtons ?? [],
+    pvDownloadButtons: bot?.welcomeConfig?.pvDownloadButtons ?? [],
     groupEnabled: bot?.welcomeConfig?.groupEnabled ?? false,
     groupText: bot?.welcomeConfig?.groupText ?? 'Bem-vindo(a) ao grupo, {nome}! 🎉',
     groupPhoto: bot?.welcomeConfig?.groupPhoto ?? null,
     groupButtons: bot?.welcomeConfig?.groupButtons ?? [],
+    groupDownloadButtons: bot?.welcomeConfig?.groupDownloadButtons ?? [],
     webhookActive: bot?.welcomeConfig?.webhookActive ?? false,
   };
 }
@@ -44,10 +49,12 @@ export function WelcomeView({ bots, onRefresh, onToast, onGoToAccounts }: Welcom
 
   const [draft, setDraft] = useState<BotWelcomeConfig>(() => defaultDraft(selectedBot));
   const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState<'pv' | 'group' | null>(null);
+  const [uploading, setUploading] = useState<'pv' | 'group' | 'dl' | null>(null);
 
   const pvPhotoRef = useRef<HTMLInputElement>(null);
   const groupPhotoRef = useRef<HTMLInputElement>(null);
+  const dlFileRef = useRef<HTMLInputElement>(null);
+  const pendingDlTarget = useRef<{ target: 'pv' | 'group'; label?: string } | null>(null);
 
   useEffect(() => {
     if (!selectedBot && bots.length > 0) {
@@ -85,6 +92,38 @@ export function WelcomeView({ bots, onRefresh, onToast, onGoToAccounts }: Welcom
       ];
       return target === 'pv' ? { ...prev, pvButtons: next } : { ...prev, groupButtons: next };
     });
+  };
+
+  const triggerDownloadFileUpload = (target: 'pv' | 'group') => {
+    pendingDlTarget.current = { target };
+    dlFileRef.current?.click();
+  };
+
+  const handleDownloadFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const ctx = pendingDlTarget.current;
+    if (!file || !ctx) return;
+    setUploading('dl');
+    try {
+      const uploaded = await api.uploadMedia(file);
+      const item: WelcomeDownloadButton = {
+        id: crypto.randomUUID().slice(0, 12),
+        text: `📥 Baixar ${file.name.replace(/\.[^.]+$/, '').slice(0, 28)}`,
+        file: uploaded,
+      };
+      setDraft((prev) => {
+        const list = (ctx.target === 'pv' ? prev.pvDownloadButtons : prev.groupDownloadButtons) ?? [];
+        const next = [...list, item];
+        return ctx.target === 'pv' ? { ...prev, pvDownloadButtons: next } : { ...prev, groupDownloadButtons: next };
+      });
+      onToast(`Arquivo "${file.name}" anexado ao botão de download!`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Erro ao enviar arquivo.', 'error');
+    } finally {
+      setUploading(null);
+      pendingDlTarget.current = null;
+      e.target.value = '';
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -131,6 +170,12 @@ export function WelcomeView({ bots, onRefresh, onToast, onGoToAccounts }: Welcom
 
   return (
     <form onSubmit={(e) => void handleSave(e)} className="space-y-6">
+      <input
+        ref={dlFileRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => void handleDownloadFileChange(e)}
+      />
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-[#9D94B5]">Boas-vindas automáticas</p>
@@ -245,7 +290,60 @@ export function WelcomeView({ bots, onRefresh, onToast, onGoToAccounts }: Welcom
               <Plus className="w-4 h-4 text-[#A855F7]" />
               Adicionar botão URL
             </button>
+            <button
+              type="button"
+              onClick={() => triggerDownloadFileUpload('pv')}
+              disabled={uploading === 'dl'}
+              className="h-9 px-3.5 rounded-lg bg-[#8B5CF6]/15 border border-[#8B5CF6]/45 hover:bg-[#8B5CF6]/25 text-xs text-[#E9D5FF] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#C4B5FD]" />
+              {uploading === 'dl' ? 'Enviando arquivo...' : 'Adicionar botão de download'}
+            </button>
           </div>
+
+          {(draft.pvDownloadButtons ?? []).length > 0 && (
+            <div className="space-y-2 pt-1">
+              <p className="text-[11px] font-medium text-[#9D94B5]">
+                Botões de Download (ao clicar, o bot envia o arquivo direto no chat):
+              </p>
+              {(draft.pvDownloadButtons ?? []).map((dl) => (
+                <div key={dl.id} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2.5 rounded-lg bg-[#06050A] border border-[#2C2245]">
+                  <input
+                    type="text"
+                    value={dl.text}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        pvDownloadButtons: (p.pvDownloadButtons ?? []).map((b) =>
+                          b.id === dl.id ? { ...b, text: e.target.value } : b,
+                        ),
+                      }))
+                    }
+                    placeholder="Texto do botão de download"
+                    className="h-8 px-2.5 rounded bg-[#0D0A14] border border-[#241C38] text-xs text-[#F4F1FA] flex-1"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#C4B5FD] bg-[#161024] px-2.5 h-8 rounded border border-[#241C38]">
+                    <span className="inline-flex items-center gap-1.5 truncate max-w-[200px]">
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      {dl.file.originalName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          pvDownloadButtons: (p.pvDownloadButtons ?? []).filter((b) => b.id !== dl.id),
+                        }))
+                      }
+                      className="text-[#9D94B5] hover:text-[#F43F5E] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {(draft.pvButtons ?? []).map((btn, idx) => (
             <div key={btn.id} className="flex flex-col sm:flex-row gap-2">
@@ -369,7 +467,60 @@ export function WelcomeView({ bots, onRefresh, onToast, onGoToAccounts }: Welcom
               <Plus className="w-4 h-4 text-[#A855F7]" />
               Adicionar botão URL
             </button>
+            <button
+              type="button"
+              onClick={() => triggerDownloadFileUpload('group')}
+              disabled={uploading === 'dl'}
+              className="h-9 px-3.5 rounded-lg bg-[#8B5CF6]/15 border border-[#8B5CF6]/45 hover:bg-[#8B5CF6]/25 text-xs text-[#E9D5FF] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#C4B5FD]" />
+              {uploading === 'dl' ? 'Enviando arquivo...' : 'Adicionar botão de download'}
+            </button>
           </div>
+
+          {(draft.groupDownloadButtons ?? []).length > 0 && (
+            <div className="space-y-2 pt-1">
+              <p className="text-[11px] font-medium text-[#9D94B5]">
+                Botões de Download (ao clicar, o bot envia o arquivo direto no grupo):
+              </p>
+              {(draft.groupDownloadButtons ?? []).map((dl) => (
+                <div key={dl.id} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2.5 rounded-lg bg-[#06050A] border border-[#2C2245]">
+                  <input
+                    type="text"
+                    value={dl.text}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        groupDownloadButtons: (p.groupDownloadButtons ?? []).map((b) =>
+                          b.id === dl.id ? { ...b, text: e.target.value } : b,
+                        ),
+                      }))
+                    }
+                    placeholder="Texto do botão de download"
+                    className="h-8 px-2.5 rounded bg-[#0D0A14] border border-[#241C38] text-xs text-[#F4F1FA] flex-1"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#C4B5FD] bg-[#161024] px-2.5 h-8 rounded border border-[#241C38]">
+                    <span className="inline-flex items-center gap-1.5 truncate max-w-[200px]">
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      {dl.file.originalName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          groupDownloadButtons: (p.groupDownloadButtons ?? []).filter((b) => b.id !== dl.id),
+                        }))
+                      }
+                      className="text-[#9D94B5] hover:text-[#F43F5E] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {(draft.groupButtons ?? []).map((btn, idx) => (
             <div key={btn.id} className="flex flex-col sm:flex-row gap-2">

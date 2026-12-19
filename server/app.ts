@@ -15,6 +15,7 @@ import type {
   ScheduledMessage,
   TargetChat,
   UserRole,
+  WelcomeDownloadButton,
 } from '../src/types.ts';
 import { dispatchMessageNow, runSchedulerTick } from './scheduler.ts';
 import { getSupabaseClient } from './supabase.ts';
@@ -42,6 +43,7 @@ import {
   verifyPassword,
 } from './store.ts';
 import {
+  answerCallbackQuery,
   deleteTelegramWebhook,
   discoverBotChats,
   discoverBotPrivateUsers,
@@ -49,7 +51,9 @@ import {
   getUserProfilePhotoFileId,
   isSafeHttpUrl,
   isValidTelegramTokenFormat,
+  sendFileAttachmentToChat,
   sendScheduledPayloadToChat,
+  sendWelcomePayloadToChat,
   setTelegramWebhook,
   verifyBotToken,
   verifyChat,
@@ -183,16 +187,47 @@ const ALLOWED_AUDIO_MIMES: Record<string, string> = {
   'audio/webm': '.webm',
 };
 
+const ALLOWED_DOCUMENT_MIMES: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'application/x-zip-compressed': '.zip',
+  'application/x-rar-compressed': '.rar',
+  'application/vnd.rar': '.rar',
+  'application/x-7z-compressed': '.7z',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'application/json': '.json',
+  'application/vnd.android.package-archive': '.apk',
+  'application/octet-stream': '.bin',
+};
+
+function resolveUploadExtension(file: Express.Multer.File): string | null {
+  const byMime =
+    ALLOWED_PHOTO_MIMES[file.mimetype] ||
+    ALLOWED_VIDEO_MIMES[file.mimetype] ||
+    ALLOWED_AUDIO_MIMES[file.mimetype] ||
+    ALLOWED_DOCUMENT_MIMES[file.mimetype];
+  if (byMime && byMime !== '.bin') return byMime;
+  const origExt = file.originalname.split('.').pop()?.toLowerCase() || '';
+  if (/^[a-z0-9]{1,8}$/.test(origExt)) {
+    return `.${origExt}`;
+  }
+  return byMime ?? null;
+}
+
 const uploadStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
     cb(null, UPLOADS_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext =
-      ALLOWED_PHOTO_MIMES[file.mimetype] ||
-      ALLOWED_VIDEO_MIMES[file.mimetype] ||
-      ALLOWED_AUDIO_MIMES[file.mimetype];
+    const ext = resolveUploadExtension(file);
     if (!ext) {
       cb(new Error('Formato de arquivo não suportado.'), '');
       return;
@@ -208,16 +243,12 @@ const uploadMiddleware = multer({
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
-    if (
-      ALLOWED_PHOTO_MIMES[file.mimetype] ||
-      ALLOWED_VIDEO_MIMES[file.mimetype] ||
-      ALLOWED_AUDIO_MIMES[file.mimetype]
-    ) {
+    if (resolveUploadExtension(file)) {
       cb(null, true);
     } else {
       cb(
         new Error(
-          'Envie apenas imagens (JPG, PNG, WEBP, GIF), vídeos (MP4, MOV, WEBM, MKV, MPEG) ou áudios (MP3, OGG, WAV, M4A, WEBM).',
+          'Formato de arquivo não suportado. Envie imagens, vídeos, áudios ou documentos (PDF, ZIP, DOCX, XLSX, TXT, APK).',
         ),
       );
     }
@@ -263,7 +294,11 @@ function sanitizeButtons(input: unknown): InlineButton[] {
   return result;
 }
 
-function sanitizeMedia(input: unknown, kind: 'photo' | 'video' | 'audio', userId: string): MediaAttachment | null {
+function sanitizeMedia(
+  input: unknown,
+  kind: 'photo' | 'video' | 'audio' | 'document',
+  userId: string,
+): MediaAttachment | null {
   if (!input || typeof input !== 'object') return null;
   const raw = input as Record<string, unknown>;
   const fileName = typeof raw.fileName === 'string' ? raw.fileName.trim() : '';
@@ -277,7 +312,13 @@ function sanitizeMedia(input: unknown, kind: 'photo' | 'video' | 'audio', userId
   store.mediaOwners[fileName] = userId;
   const audioMode: AudioMode = raw.audioMode === 'voice' ? 'voice' : 'audio';
   const defaultMime =
-    kind === 'photo' ? 'image/jpeg' : kind === 'video' ? 'video/mp4' : 'audio/mpeg';
+    kind === 'photo'
+      ? 'image/jpeg'
+      : kind === 'video'
+        ? 'video/mp4'
+        : kind === 'audio'
+          ? 'audio/mpeg'
+          : 'application/octet-stream';
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : crypto.randomUUID(),
     kind,
@@ -616,7 +657,14 @@ export function createApiApp(hooks?: {
 
       const isPhoto = Boolean(ALLOWED_PHOTO_MIMES[req.file.mimetype]);
       const isVideo = Boolean(ALLOWED_VIDEO_MIMES[req.file.mimetype]);
-      const kind: 'photo' | 'video' | 'audio' = isPhoto ? 'photo' : isVideo ? 'video' : 'audio';
+      const isAudio = Boolean(ALLOWED_AUDIO_MIMES[req.file.mimetype]);
+      const kind: 'photo' | 'video' | 'audio' | 'document' = isPhoto
+        ? 'photo'
+        : isVideo
+          ? 'video'
+          : isAudio
+            ? 'audio'
+            : 'document';
       const audioMode: AudioMode = req.body?.audioMode === 'voice' ? 'voice' : 'audio';
 
       const store = getStore();
@@ -1041,16 +1089,40 @@ export function createApiApp(hooks?: {
         return;
       }
 
+      const sanitizeDownloadButtons = (input: unknown): WelcomeDownloadButton[] => {
+        if (!Array.isArray(input)) return [];
+        const out: WelcomeDownloadButton[] = [];
+        for (const raw of input.slice(0, 10)) {
+          if (!raw || typeof raw !== 'object') continue;
+          const item = raw as Record<string, unknown>;
+          const text = typeof item.text === 'string' ? item.text.trim().slice(0, 64) : '';
+          const rawFile = item.file as Record<string, unknown> | undefined;
+          const rawKind = rawFile?.kind;
+          const kind: 'photo' | 'video' | 'audio' | 'document' =
+            rawKind === 'photo' || rawKind === 'video' || rawKind === 'audio' ? rawKind : 'document';
+          const file = sanitizeMedia(rawFile, kind, userId);
+          if (!text || !file) continue;
+          out.push({
+            id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 32) : crypto.randomUUID(),
+            text,
+            file,
+          });
+        }
+        return out;
+      };
+
       const body = req.body ?? {};
       const pvEnabled = Boolean(body.pvEnabled);
       const pvText = typeof body.pvText === 'string' ? body.pvText.slice(0, 4096) : '';
       const pvPhoto = sanitizeMedia(body.pvPhoto, 'photo', userId);
       const pvButtons = sanitizeButtons(body.pvButtons);
+      const pvDownloadButtons = sanitizeDownloadButtons(body.pvDownloadButtons);
 
       const groupEnabled = Boolean(body.groupEnabled);
       const groupText = typeof body.groupText === 'string' ? body.groupText.slice(0, 4096) : '';
       const groupPhoto = sanitizeMedia(body.groupPhoto, 'photo', userId);
       const groupButtons = sanitizeButtons(body.groupButtons);
+      const groupDownloadButtons = sanitizeDownloadButtons(body.groupDownloadButtons);
 
       if (pvEnabled && !pvText.trim() && !pvPhoto) {
         res.status(400).json({ error: 'Informe um texto ou foto para a saudação no PV.' });
@@ -1090,10 +1162,12 @@ export function createApiApp(hooks?: {
         pvText,
         pvPhoto,
         pvButtons,
+        pvDownloadButtons,
         groupEnabled,
         groupText,
         groupPhoto,
         groupButtons,
+        groupDownloadButtons,
         webhookActive,
       };
       bot.welcomeConfig = config;
@@ -1196,11 +1270,13 @@ export function createApiApp(hooks?: {
 
         if (welcome?.pvEnabled && (msgText.trim().startsWith('/start') || isNewUser)) {
           const finalText = formatGreeting(welcome.pvText || 'Olá {nome}! Seja bem-vindo(a)!', msg.from);
-          await sendScheduledPayloadToChat(
-            bot.token,
-            tgUserId,
-            buildWelcomeMsg(finalText, welcome.pvPhoto, welcome.pvButtons),
-          ).catch((e) => console.error('[Welcome PV error]', e));
+          await sendWelcomePayloadToChat(bot.token, tgUserId, {
+            text: finalText,
+            photo: welcome.pvPhoto,
+            urlButtons: welcome.pvButtons,
+            downloadButtons: welcome.pvDownloadButtons,
+            scope: 'pv',
+          }).catch((e) => console.error('[Welcome PV error]', e));
         }
       }
 
@@ -1214,11 +1290,13 @@ export function createApiApp(hooks?: {
         for (const member of msg.new_chat_members) {
           if (!member || member.is_bot) continue;
           const finalText = formatGreeting(welcome.groupText || 'Bem-vindo(a) ao grupo, {nome}!', member);
-          await sendScheduledPayloadToChat(
-            bot.token,
-            String(msg.chat.id),
-            buildWelcomeMsg(finalText, welcome.groupPhoto, welcome.groupButtons),
-          ).catch((e) => console.error('[Welcome Group error]', e));
+          await sendWelcomePayloadToChat(bot.token, String(msg.chat.id), {
+            text: finalText,
+            photo: welcome.groupPhoto,
+            urlButtons: welcome.groupButtons,
+            downloadButtons: welcome.groupDownloadButtons,
+            scope: 'group',
+          }).catch((e) => console.error('[Welcome Group error]', e));
         }
       }
 
@@ -1238,11 +1316,33 @@ export function createApiApp(hooks?: {
             welcome.groupText || 'Bem-vindo(a) ao grupo, {nome}!',
             cm.new_chat_member.user,
           );
-          await sendScheduledPayloadToChat(
-            bot.token,
-            String(cm.chat.id),
-            buildWelcomeMsg(finalText, welcome.groupPhoto, welcome.groupButtons),
-          ).catch((e) => console.error('[Welcome chat_member error]', e));
+          await sendWelcomePayloadToChat(bot.token, String(cm.chat.id), {
+            text: finalText,
+            photo: welcome.groupPhoto,
+            urlButtons: welcome.groupButtons,
+            downloadButtons: welcome.groupDownloadButtons,
+            scope: 'group',
+          }).catch((e) => console.error('[Welcome chat_member error]', e));
+        }
+      }
+
+      // 4. Download button click via callback_query (dl:pv:<id> or dl:group:<id>)
+      const cq = update.callback_query;
+      if (cq?.id && typeof cq.data === 'string' && cq.data.startsWith('dl:')) {
+        const parts = cq.data.split(':');
+        const scope = parts[1];
+        const btnId = parts.slice(2).join(':');
+        const list = scope === 'group' ? welcome?.groupDownloadButtons : welcome?.pvDownloadButtons;
+        const found = list?.find((b) => b.id === btnId);
+        const targetChatId = cq.message?.chat?.id ?? cq.from?.id;
+
+        if (found?.file && targetChatId) {
+          await answerCallbackQuery(bot.token, cq.id, 'Enviando arquivo...').catch(() => {});
+          await sendFileAttachmentToChat(bot.token, String(targetChatId), found.file, found.text).catch((e) =>
+            console.error('[Download callback error]', e),
+          );
+        } else {
+          await answerCallbackQuery(bot.token, cq.id, 'Arquivo não disponível no momento.').catch(() => {});
         }
       }
 

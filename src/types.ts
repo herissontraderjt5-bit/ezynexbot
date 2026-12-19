@@ -42,15 +42,23 @@ export interface AuthStatusResponse {
   user?: PublicUser;
 }
 
+export interface WelcomeDownloadButton {
+  id: string;
+  text: string;
+  file: MediaAttachment;
+}
+
 export interface BotWelcomeConfig {
   pvEnabled: boolean;
   pvText: string;
   pvPhoto?: MediaAttachment | null;
   pvButtons?: InlineButton[];
+  pvDownloadButtons?: WelcomeDownloadButton[];
   groupEnabled: boolean;
   groupText: string;
   groupPhoto?: MediaAttachment | null;
   groupButtons?: InlineButton[];
+  groupDownloadButtons?: WelcomeDownloadButton[];
   webhookActive?: boolean;
 }
 
@@ -102,7 +110,7 @@ export interface InlineButton {
 
 export interface MediaAttachment {
   id: string;
-  kind: 'photo' | 'video' | 'audio';
+  kind: 'photo' | 'video' | 'audio' | 'document';
   fileName: string;
   originalName: string;
   mimeType: string;

@@ -1,4 +1,11 @@
-import type { ChatType, DiscoveredChat, InlineButton, ScheduledMessage } from '../src/types.ts';
+import type {
+  ChatType,
+  DiscoveredChat,
+  InlineButton,
+  MediaAttachment,
+  ScheduledMessage,
+  WelcomeDownloadButton,
+} from '../src/types.ts';
 import { readMediaBuffer } from './store.ts';
 
 const TELEGRAM_API_BASE = 'https://api.telegram.org';
@@ -632,4 +639,99 @@ export async function deleteTelegramWebhook(token: string): Promise<void> {
   await callTelegramJson<boolean>(token, 'deleteWebhook', {
     drop_pending_updates: false,
   });
+}
+
+export async function answerCallbackQuery(token: string, callbackQueryId: string, text?: string): Promise<void> {
+  await callTelegramJson<boolean>(token, 'answerCallbackQuery', {
+    callback_query_id: callbackQueryId,
+    ...(text ? { text } : {}),
+  });
+}
+
+export async function sendFileAttachmentToChat(
+  token: string,
+  chatId: string,
+  file: MediaAttachment,
+  caption?: string,
+): Promise<{ messageId: number }> {
+  const buffer = await readMediaBuffer(file.fileName);
+  if (!buffer) {
+    throw new Error('Arquivo não encontrado no armazenamento.');
+  }
+  const blob = new Blob([new Uint8Array(buffer)], { type: file.mimeType || 'application/octet-stream' });
+  const form = new FormData();
+  form.append('chat_id', chatId.trim());
+  form.append('document', blob, file.originalName || file.fileName);
+  if (caption) {
+    form.append('caption', caption.slice(0, 1024));
+  }
+  const result = await callTelegramMultipart<{ message_id: number }>(token, 'sendDocument', form);
+  return { messageId: result.message_id };
+}
+
+export async function sendWelcomePayloadToChat(
+  token: string,
+  chatId: string,
+  opts: {
+    text: string;
+    photo?: MediaAttachment | null;
+    urlButtons?: InlineButton[];
+    downloadButtons?: WelcomeDownloadButton[];
+    scope: 'pv' | 'group';
+  },
+): Promise<{ messageId: number }> {
+  const rows: Array<Array<{ text: string; url?: string; callback_data?: string }>> = [];
+
+  const validUrls = (opts.urlButtons ?? []).filter((b) => b.text.trim() && isSafeHttpUrl(b.url));
+  if (validUrls.length > 0) {
+    const rowsMap = new Map<number, Array<{ text: string; url: string }>>();
+    for (const btn of validUrls) {
+      const rowIdx = Number.isFinite(btn.row) ? btn.row : 0;
+      const list = rowsMap.get(rowIdx) ?? [];
+      list.push({ text: btn.text.trim().slice(0, 64), url: btn.url.trim() });
+      rowsMap.set(rowIdx, list);
+    }
+    for (const [, row] of Array.from(rowsMap.entries()).sort((a, b) => a[0] - b[0])) {
+      rows.push(row);
+    }
+  }
+
+  for (const dl of opts.downloadButtons ?? []) {
+    if (!dl.text.trim() || !dl.file?.fileName) continue;
+    rows.push([{ text: dl.text.trim().slice(0, 64), callback_data: `dl:${opts.scope}:${dl.id}` }]);
+  }
+
+  const replyMarkupStr = rows.length > 0 ? JSON.stringify({ inline_keyboard: rows }) : undefined;
+  const text = opts.text.trim();
+
+  if (opts.photo) {
+    const buffer = await readMediaBuffer(opts.photo.fileName);
+    if (!buffer) {
+      throw new Error('Arquivo de foto não encontrado no armazenamento.');
+    }
+    const blob = new Blob([new Uint8Array(buffer)], { type: opts.photo.mimeType || 'image/jpeg' });
+    const form = new FormData();
+    form.append('chat_id', chatId.trim());
+    form.append('photo', blob, opts.photo.originalName || opts.photo.fileName);
+    if (text) {
+      form.append('caption', text.slice(0, 1024));
+      form.append('parse_mode', 'HTML');
+    }
+    if (replyMarkupStr) {
+      form.append('reply_markup', replyMarkupStr);
+    }
+    const result = await callTelegramMultipart<{ message_id: number }>(token, 'sendPhoto', form);
+    return { messageId: result.message_id };
+  }
+
+  const payload: Record<string, unknown> = {
+    chat_id: chatId.trim(),
+    text: text || 'Bem-vindo(a)!',
+    parse_mode: 'HTML',
+  };
+  if (replyMarkupStr) {
+    payload.reply_markup = JSON.parse(replyMarkupStr);
+  }
+  const result = await callTelegramJson<{ message_id: number }>(token, 'sendMessage', payload);
+  return { messageId: result.message_id };
 }
