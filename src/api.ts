@@ -44,9 +44,18 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
   const res = await fetch(path, { ...init, headers });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const rawText = await res.text().catch(() => '');
+  let data = {} as T & { error?: string };
+  try {
+    data = rawText ? (JSON.parse(rawText) as T & { error?: string }) : ({} as T & { error?: string });
+  } catch {
+    data = {} as T & { error?: string };
+  }
   if (!res.ok) {
-    const err = new Error(data?.error || `Erro na requisição (${res.status})`) as Error & { status?: number };
+    const fallbackDetail = rawText && !rawText.trim().startsWith('<') ? `: ${rawText.slice(0, 120)}` : '';
+    const err = new Error(
+      data?.error || `Erro na requisição (${res.status}) em ${path}${fallbackDetail}`,
+    ) as Error & { status?: number };
     err.status = res.status;
     throw err;
   }
