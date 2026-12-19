@@ -32,6 +32,7 @@ export default function App() {
   });
   const [state, setState] = useState<AppStatePayload | null>(null);
   const [loadError, setLoadError] = useState('');
+  const [httpSynced, setHttpSynced] = useState(false);
 
   const [section, setSection] = useState<NavSection>('today');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -66,6 +67,7 @@ export default function App() {
       const data = await api.getState();
       setState(data);
       setLoadError('');
+      setHttpSynced(true);
       if (data.user.role !== 'admin') {
         setSection((prev) => (prev === 'users' ? 'today' : prev));
       }
@@ -79,6 +81,7 @@ export default function App() {
         return;
       }
       setLoadError(err instanceof Error ? err.message : 'Não foi possível carregar os dados do painel.');
+      setHttpSynced(false);
     }
   }, [refreshAuthStatus]);
 
@@ -317,7 +320,7 @@ export default function App() {
         onNewMessage={openNewComposer}
         onLogout={() => void handleLogout()}
         currentUser={state.user}
-        wsConnected={wsConnected}
+        wsConnected={wsConnected || httpSynced}
         schedulerEnabled={state.settings.schedulerEnabled}
         currentTime={state.summary.currentTime}
         timezone={state.settings.timezone}
@@ -408,7 +411,7 @@ export default function App() {
             <ReportsView
               logs={state.logs}
               summary={state.summary}
-              wsConnected={wsConnected}
+              wsConnected={wsConnected || httpSynced}
               onRetry={handleRetryLog}
               onClearLogs={handleClearLogs}
             />

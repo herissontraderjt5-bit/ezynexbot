@@ -249,6 +249,8 @@ export function useLiveEvents(enabled: boolean, onEvent: (event: LiveEvent) => v
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
     let cancelled = false;
+    let everOpened = false;
+    let failedAttempts = 0;
 
     const connect = () => {
       if (cancelled) return;
@@ -257,6 +259,8 @@ export function useLiveEvents(enabled: boolean, onEvent: (event: LiveEvent) => v
       ws = new WebSocket(`${protocol}//${window.location.host}/ws${tokenParam}`);
 
       ws.onopen = () => {
+        everOpened = true;
+        failedAttempts = 0;
         if (!cancelled) setConnected(true);
       };
 
@@ -272,6 +276,11 @@ export function useLiveEvents(enabled: boolean, onEvent: (event: LiveEvent) => v
       ws.onclose = () => {
         if (cancelled) return;
         setConnected(false);
+        failedAttempts += 1;
+        // On serverless hosts (e.g. Vercel) WebSockets are unsupported; stop retrying after 2 failed handshakes
+        if (!everOpened && failedAttempts >= 2) {
+          return;
+        }
         reconnectTimer = window.setTimeout(connect, 2500);
       };
 
